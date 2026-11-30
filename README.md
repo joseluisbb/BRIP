@@ -4,8 +4,8 @@
 
 ## Utilizar
 
-- **Online:** abrir [BRIP](https://joseluisbb.github.io/BRIP/).
-- **Sem Internet:** descarregar [BRIP.html](https://joseluisbb.github.io/BRIP/BRIP.html), guardar o ficheiro e abri-lo com dois cliques num navegador moderno. No GitHub, também está em `dist/BRIP.html`: usar o botão de descarregar o ficheiro original.
+- **Online:** depois de ativar o GitHub Pages (instruções abaixo), abrir [BRIP](https://joseluisbb.github.io/BRIP/).
+- **Sem Internet:** descarregar [BRIP.html](https://github.com/joseluisbb/BRIP/raw/refs/heads/main/dist/BRIP.html), guardar o ficheiro e abri-lo com dois cliques num navegador moderno. Na página `dist/BRIP.html` do GitHub, também é possível usar o botão de descarregar o ficheiro original.
 
 Não é necessário instalar Node.js, Python, extensões nem programas de edição de PDF. As dependências estão incluídas no HTML. Windows, macOS e Linux com Chrome, Edge ou Firefox recentes são os destinos previstos. Os navegadores e dispositivos impõem limites de memória.
 

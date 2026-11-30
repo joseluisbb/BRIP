@@ -1,11 +1,10 @@
-import { extractText } from './ocr';
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
-import { parseRectangle, type Rectangle } from './geometry';
+import { parseRectangles, rectangleLines, writeRectangleLine, type Rectangle } from './geometry';
 import { originalResolution, describeResolution, type OriginalResolution } from './resolution';
 import { inventory, type Choice } from './inventory';
 import { editPdf, Cancelled, type PageView } from './pdf-engine';
-import { drawRectangle, moveRectangle, resizeRectangle, type Edge } from './rectangle-interaction';
+import { drawRectangle, moveRectangle } from './rectangle-interaction';
 
 declare const BRIP_WORKER: string;
 declare const BRIP_DEMO: string;
@@ -29,16 +28,11 @@ const sharedWorker = pdfjs.PDFWorker.create({port:pdfjs.GlobalWorkerOptions.work
 const readerOptions = {worker:sharedWorker,isEvalSupported:false,useSystemFonts:true,stopAtErrors:true,useWorkerFetch:false,CMapReaderFactory:LocalCMaps,StandardFontDataFactory:LocalFonts,WasmFactory:LocalWasm};
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fileInput = el<HTMLInputElement>('file');
-const whiteCoords = el<HTMLInputElement>('coords');
-const ocrCoords = el<HTMLInputElement>('ocr-coords');
-let coords = whiteCoords;
-let ocrAbort: AbortController | null = null;
-let textUrl: string | null = null;
-const ocrButton = el<HTMLButtonElement>('extract-text');
+const coords = el<HTMLTextAreaElement>('coords');
 const generate = el<HTMLButtonElement>('generate');
 const preview = el<HTMLCanvasElement>('preview');
 const sheet = el<HTMLDivElement>('sheet');
-const selection = el<HTMLDivElement>('selection');
+const selections = el<HTMLDivElement>('selections');
 const mask = el<HTMLInputElement>('show-mask');
 const prev = el<HTMLButtonElement>('prev');
 const next = el<HTMLButtonElement>('next');
@@ -58,7 +52,7 @@ let previewId = 0;
 let resolutions = new Map<number, Promise<OriginalResolution>>();
 let originalBytes: Uint8Array | null = null;
 let choices: Choice[] = [];
-type Interaction = { pointer: number; mode: 'draw' | 'move' | Edge; start: [number, number]; original: Rectangle | null; previous: string; moved: boolean; clientStart: [number, number] };
+type Interaction = { pointer: number; mode: 'draw' | 'move'; line: number | null; start: [number, number]; original: Rectangle | null; previous: string; moved: boolean; clientStart: [number, number] };
 let interaction: Interaction | null = null;
 let drawMode = false;
 function showChoices(items:Choice[]) {
@@ -90,10 +84,6 @@ function status(message: string, error = false) {
   el('status').textContent = message;
   el('status').classList.toggle('error', error);
 }
-function clearText() {
-  el('text-result').hidden = true; el('text-result').removeAttribute('href');
-  if (textUrl) URL.revokeObjectURL(textUrl); textUrl = null;
-}
 function clearOutput() {
   result.hidden = true;
   result.removeAttribute('href');
@@ -102,13 +92,8 @@ function clearOutput() {
 }
 function updateButtons() {
   let valid = true;
-  try { parseRectangle(coords.value); } catch { valid = false; }
-  try { parseRectangle(whiteCoords.value); valid = true; } catch { valid = false; }
+  try { parseRectangles(coords.value); } catch { valid = false; }
   generate.disabled = !pdf || busy || rendering || !!interaction || !valid;
-  try { parseRectangle(ocrCoords.value); valid = true; } catch { valid = false; }
-  ocrButton.disabled = !pdf || busy || rendering || !!interaction || !valid;
-  el<HTMLFieldSetElement>('ocr-settings').disabled = busy || !!interaction;
-  el<HTMLSelectElement>('edit-area').disabled = busy || rendering || !!interaction;
   prev.disabled = !pdf || busy || rendering || !!interaction || currentPage <= 1;
   next.disabled = !pdf || busy || rendering || !!interaction || currentPage >= pdf.numPages;
   newRectangle.disabled = !pdf || busy || rendering || !!interaction;
@@ -116,32 +101,25 @@ function updateButtons() {
   el<HTMLButtonElement>('demo').disabled = busy || !!interaction;
   el<HTMLFieldSetElement>('settings').disabled = busy || !!interaction;
   el<HTMLFieldSetElement>('preserve').disabled = busy;
-  selection.setAttribute('aria-disabled', String(busy || rendering));
+  selections.setAttribute('aria-disabled', String(busy || rendering));
 }
 function updateSelection() {
-  try {
-    const rect = parseRectangle(coords.value);
-    el(coords === whiteCoords ? 'validation' : 'ocr-validation').textContent = '';
-    coords.setAttribute('aria-invalid', 'false');
-    selection.style.left = `${rect[0]}%`;
-    selection.style.top = `${rect[1]}%`;
-    selection.style.width = `${rect[2] - rect[0]}%`;
-    selection.style.height = `${rect[3] - rect[1]}%`;
-    selection.setAttribute('aria-label', `Retângulo selecionado: ${rect.join(', ')} por cento. Usa as setas para mover.`);
-    selection.hidden = !mask.checked;
-  } catch (error) {
-    el(coords === whiteCoords ? 'validation' : 'ocr-validation').textContent = (error as Error).message;
-    coords.setAttribute('aria-invalid', 'true');
-    selection.hidden = true;
+  const {rectangles, errors} = rectangleLines(coords.value);
+  el('validation').textContent = errors.join('\n');
+  coords.setAttribute('aria-invalid', String(errors.length > 0));
+  el('rectangle-count').textContent = rectangles.length + ' retângulo(s). Apaga a respetiva linha para remover.';
+  selections.replaceChildren();
+  selections.hidden = !mask.checked;
+  for (const {line, rectangle: rect} of rectangles) {
+    const box = document.createElement('div');
+    box.className = 'selection'; box.dataset.line = String(line); box.tabIndex = 0;
+    box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Retângulo da linha '+(line+1)+': '+rect.join(', ')+'. Usa as setas para mover.');
+    box.setAttribute('aria-describedby', 'rectangle-help');
+    box.style.left = rect[0]+'%'; box.style.top = rect[1]+'%';
+    box.style.width = (rect[2]-rect[0])+'%'; box.style.height = (rect[3]-rect[1])+'%';
+    const label = document.createElement('span'); label.className = 'rectangle-number'; label.textContent = String(line+1); box.append(label);
+    selections.append(box);
   }
-  const other = el('other-selection');
-  try {
-    const rect = parseRectangle((coords === whiteCoords ? ocrCoords : whiteCoords).value);
-    other.style.left = rect[0]+'%'; other.style.top = rect[1]+'%';
-    other.style.width = (rect[2]-rect[0])+'%'; other.style.height = (rect[3]-rect[1])+'%';
-    other.hidden = !mask.checked;
-  } catch { other.hidden = true; }
-  sheet.dataset.area = coords === ocrCoords ? 'ocr' : 'white';
   updateButtons();
 }
 async function showPage() {
@@ -182,7 +160,7 @@ async function openFile(file?: File) {
   const token = ++loadId;
   setDrawMode(false);
   ++previewId;
-  clearOutput(); clearText();
+  clearOutput();
   const previous = pdf;
   pdf = null;
   originalBytes=null;choices=[];el('preserve').hidden=true;
@@ -210,7 +188,7 @@ async function openFile(file?: File) {
     currentPage = 1;
     name = file.name.replace(/\.pdf$/i, '') || 'documento';
     el('file-info').textContent = `${file.name} · ${pdf.numPages} página${pdf.numPages === 1 ? '' : 's'}`;
-    status('Confirma a área e gera o PDF. Será aplicada a todas as páginas.');
+    status('Confirma os retângulos e gera o PDF. Serão aplicados a todas as páginas.');
     await showPage();
   } catch {
     if (token === loadId) status('Não foi possível abrir o PDF. Verifica se está válido e sem palavra-passe.', true);
@@ -225,21 +203,11 @@ const drop = el('drop');
 drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('dragover'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
 drop.addEventListener('drop', event => { event.preventDefault(); drop.classList.remove('dragover'); void openFile(event.dataTransfer?.files[0]); });
-for (const input of [whiteCoords, ocrCoords]) input.addEventListener('input', () => {
-  if (input === whiteCoords) clearOutput(); else clearText();
-  el<HTMLSelectElement>('edit-area').value = input === whiteCoords ? 'white' : 'ocr';
-  coords = input; updateSelection();
-});
-el('edit-area').addEventListener('change', () => {
-  coords = el<HTMLSelectElement>('edit-area').value === 'ocr' ? ocrCoords : whiteCoords;
-  setDrawMode(false); updateSelection();
-});
-el('ocr-language').addEventListener('change', clearText);
+coords.addEventListener('input', () => { clearOutput(); updateSelection(); });
 mask.addEventListener('change', updateSelection);
-el('dpi').addEventListener('change', clearOutput);
 document.querySelectorAll<HTMLButtonElement>('[data-rect]').forEach(button => button.addEventListener('click', () => {
-  coords = whiteCoords; el<HTMLSelectElement>('edit-area').value = 'white';
-  coords.value = button.dataset.rect!; clearOutput(); updateSelection();
+  coords.value += (coords.value && !coords.value.endsWith('\n') ? '\n' : '') + button.dataset.rect!;
+  clearOutput(); updateSelection();
 }));
 prev.addEventListener('click', () => { --currentPage; void showPage(); });
 next.addEventListener('click', () => { ++currentPage; void showPage(); });
@@ -253,34 +221,19 @@ function setDrawMode(enabled: boolean) {
   newRectangle.setAttribute('aria-pressed', String(enabled));
   newRectangle.textContent = enabled ? 'Cancelar desenho' : 'Novo retângulo';
   el('rectangle-help').textContent = enabled
-    ? 'Arrasta em qualquer ponto da página para desenhar um novo retângulo. Esc cancela.'
-    : 'Arrasta o interior para mover ou qualquer lado para esticar ou encolher. Fora do retângulo podes desenhar outro. Setas: ajuste fino; Shift: passo maior; Esc: cancelar.';
-}
-function writeRectangle(rect: Rectangle) {
-  const value = rect.map(v => Number(v.toFixed(2))).join(',');
-  if (value !== coords.value) { coords.value = value; if (coords === whiteCoords) clearOutput(); else clearText(); }
-  mask.checked = true;
-  updateSelection();
+    ? 'Arrasta em qualquer ponto para acrescentar um retângulo, mesmo sobre outro. Esc cancela o desenho.'
+    : 'Arrasta fora dos retângulos para criar um novo. Arrasta um retângulo para o mover. Para remover, apaga a linha na caixa de coordenadas. Para alterar o tamanho, edita os valores nessa linha.';
 }
 newRectangle.addEventListener('click', () => setDrawMode(!drawMode));
-function minimumSize(edge: Edge) {
-  const box = sheet.getBoundingClientRect();
-  return Math.max(0.1, 100 / (edge === 'left' || edge === 'right' ? box.width : box.height));
-}
 sheet.addEventListener('pointerdown', event => {
   if (!pdf || busy || rendering || interaction || event.button !== 0 || !event.isPrimary) return;
-  const target = event.target instanceof Element ? event.target : null;
-  const handle = target?.closest<HTMLElement>('[data-edge]');
-  let original: Rectangle | null = null;
-  try { original = parseRectangle(coords.value); } catch {}
-  const mode = !drawMode && original && !selection.hidden && target && selection.contains(target)
-    ? handle?.dataset.edge as Edge | undefined ?? 'move'
-    : 'draw';
-  interaction = { pointer: event.pointerId, mode, start: position(event), original, previous: coords.value, moved: false, clientStart: [event.clientX, event.clientY] };
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.selection') : null;
+  const line = !drawMode && mask.checked && target ? Number(target.dataset.line) : null;
+  const original = rectangleLines(coords.value).rectangles.find(item => item.line === line)?.rectangle ?? null;
+  interaction = {pointer:event.pointerId, mode:original?'move':'draw', line, start:position(event), original, previous:coords.value, moved:false, clientStart:[event.clientX,event.clientY]};
   event.preventDefault();
-  if (mode !== 'draw') (handle ?? selection).focus({preventScroll: true});
   sheet.setPointerCapture(event.pointerId);
-  sheet.dataset.interaction = mode;
+  sheet.dataset.interaction = interaction.mode;
   updateButtons();
 });
 sheet.addEventListener('pointermove', event => {
@@ -288,51 +241,50 @@ sheet.addEventListener('pointermove', event => {
   if (!drag || drag.pointer !== event.pointerId) return;
   event.preventDefault();
   const end = position(event);
-  const dx = end[0] - drag.start[0], dy = end[1] - drag.start[1];
+  let rect: Rectangle;
   if (drag.mode === 'draw') {
-    if (!drag.moved && Math.hypot(event.clientX - drag.clientStart[0], event.clientY - drag.clientStart[1]) < 3) return;
-    const rect = drawRectangle(drag.start, end);
-    if (rect[2] - rect[0] < 0.1 || rect[3] - rect[1] < 0.1) return;
-    writeRectangle(rect);
-  } else if (drag.original) {
-    writeRectangle(drag.mode === 'move' ? moveRectangle(drag.original, dx, dy)
-      : resizeRectangle(drag.original, drag.mode, drag.mode === 'left' || drag.mode === 'right' ? dx : dy, minimumSize(drag.mode)));
+    if (!drag.moved && Math.hypot(event.clientX-drag.clientStart[0],event.clientY-drag.clientStart[1]) < 3) return;
+    rect = drawRectangle(drag.start,end);
+    if (rect[2]-rect[0]<0.1 || rect[3]-rect[1]<0.1) return;
+  } else {
+    rect = moveRectangle(drag.original!,end[0]-drag.start[0],end[1]-drag.start[1]);
   }
-  drag.moved = true;
+  coords.value = writeRectangleLine(drag.previous,rect,drag.mode === 'draw' ? null : drag.line);
+  drag.moved = true; mask.checked = true; clearOutput(); updateSelection();
 });
 function finishDrag(cancelled = false) {
   const drag = interaction;
   if (!drag) return;
   interaction = null;
   delete sheet.dataset.interaction;
-  if (cancelled) { coords.value = drag.previous; if (coords === whiteCoords) clearOutput(); else clearText(); }
+  if (cancelled) {coords.value = drag.previous; clearOutput();}
   if (sheet.hasPointerCapture(drag.pointer)) sheet.releasePointerCapture(drag.pointer);
-  setDrawMode(false);
-  updateSelection();
-  if (!cancelled && drag.mode === 'draw' && drag.moved) selection.focus({preventScroll: true});
+  setDrawMode(false); updateSelection();
 }
-sheet.addEventListener('pointerup', event => { if (interaction?.pointer === event.pointerId) finishDrag(); });
-sheet.addEventListener('pointercancel', event => { if (interaction?.pointer === event.pointerId) finishDrag(true); });
-sheet.addEventListener('lostpointercapture', event => { if (interaction?.pointer === event.pointerId) finishDrag(true); });
+sheet.addEventListener('pointerup', event => {if (interaction?.pointer === event.pointerId) finishDrag();});
+sheet.addEventListener('pointercancel', event => {if (interaction?.pointer === event.pointerId) finishDrag(true);});
+sheet.addEventListener('lostpointercapture', event => {if (interaction?.pointer === event.pointerId) finishDrag(true);});
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || (!interaction && !drawMode)) return;
   event.preventDefault(); finishDrag(true); setDrawMode(false);
 });
-selection.addEventListener('keydown', event => {
+selections.addEventListener('keydown', event => {
   if (!pdf || busy || rendering || interaction || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
-  let rect: Rectangle;
-  try { rect = parseRectangle(coords.value); } catch { return; }
-  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-edge]') : null;
-  const edge = target?.dataset.edge as Edge | undefined;
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.selection') : null;
+  if (!target) return;
+  const line = Number(target.dataset.line);
+  const rect = rectangleLines(coords.value).rectangles.find(item => item.line === line)?.rectangle;
+  if (!rect) return;
   const step = event.shiftKey ? 1 : 0.1;
   const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
   const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
-  if (edge && ((edge === 'left' || edge === 'right') ? !dx : !dy)) return;
   event.preventDefault();
-  writeRectangle(edge ? resizeRectangle(rect, edge, edge === 'left' || edge === 'right' ? dx : dy, minimumSize(edge)) : moveRectangle(rect, dx, dy));
+  coords.value = writeRectangleLine(coords.value, moveRectangle(rect,dx,dy), line);
+  clearOutput(); updateSelection();
+  selections.querySelector<HTMLElement>('[data-line="'+line+'"]')?.focus({preventScroll:true});
 });
-window.addEventListener('resize', () => { if (interaction) finishDrag(true); });
-cancel.addEventListener('click', () => { cancelled = true; ocrAbort?.abort(); cancel.disabled = true; status('A cancelar…'); });
+window.addEventListener('resize', () => {if (interaction) finishDrag(true);});
+cancel.addEventListener('click', () => {cancelled = true; cancel.disabled = true; status('A cancelar…');});
 
 async function decodeImage(data:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number) {
   const imageDoc=await pdfjs.getDocument({data,...readerOptions}).promise;
@@ -345,10 +297,9 @@ async function decodeImage(data:Uint8Array,width:number,height:number,outputWidt
 }
 generate.addEventListener('click', async () => {
   if (!pdf || !originalBytes || busy) return;
-  let rect: Rectangle;
-  try { rect = parseRectangle(whiteCoords.value); } catch { updateSelection(); return; }
+  let rectangles: Rectangle[];
+  try { rectangles = parseRectangles(coords.value); } catch { updateSelection(); return; }
   const source = pdf;
-  const resolutionOption = el<HTMLSelectElement>('dpi').value;
   busy = true;
   cancelled = false;
   clearOutput();
@@ -363,7 +314,7 @@ generate.addEventListener('click', async () => {
     // sequentially, then reopen the original before re-enabling preview or export.
     await source.destroy();pdf=null;
     const kept=new Set([...el('choices').querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.dataset.choice!));
-    const output=await editPdf(originalBytes,{kept,rectangle:rect,views,dpi:resolutionOption==='original'?null:Number(resolutionOption),decode:decodeImage,cancelled:()=>cancelled,progress:(page,total)=>{status(`A processar página ${page} de ${total}…`);progress.value=(page-1)/total*100;}});
+    const output=await editPdf(originalBytes,{kept,rectangles,views,decode:decodeImage,cancelled:()=>cancelled,progress:(page,total)=>{status(`A processar página ${page} de ${total}…`);progress.value=(page-1)/total*100;}});
     const bytes = output.bytes;
     if (cancelled) { status('Operação cancelada.'); return; }
     outputUrl = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
@@ -383,27 +334,3 @@ generate.addEventListener('click', async () => {
   }
 });
 updateSelection();
-
-ocrButton.addEventListener('click', async () => {
-  if (!pdf || busy || rendering) return;
-  let rectangle: Rectangle;
-  try { rectangle = parseRectangle(ocrCoords.value); } catch { return; }
-  busy = true; cancelled = false; clearText(); updateButtons();
-  const controller = new AbortController(); ocrAbort = controller;
-  cancel.hidden = false; cancel.disabled = false; progress.hidden = false; progress.value = 0;
-  status('A iniciar o OCR local…');
-  try {
-    const text = await extractText(pdf, rectangle, el<HTMLSelectElement>('ocr-language').value.split('+'), controller.signal, (page,total,fraction) => {
-      if (controller.signal.aborted) return;
-      status(page ? 'OCR: página '+page+' de '+total+'…' : 'A preparar o motor e o idioma OCR…');
-      progress.value = page ? (page - 1 + fraction) / total * 100 : 0;
-    });
-    textUrl = URL.createObjectURL(new Blob(['﻿', text], {type:'text/plain;charset=utf-8'}));
-    const link = el<HTMLAnchorElement>('text-result'); link.href = textUrl; link.download = name+'-OCR.txt'; link.hidden = false;
-    status('Texto pronto. Usa «Guardar TXT». O PDF original foi mantido.');
-  } catch (error) {
-    status(controller.signal.aborted ? 'OCR cancelado.' : 'Não foi possível extrair o texto: '+String(error), !controller.signal.aborted);
-  } finally {
-    ocrAbort = null; busy = false; cancel.hidden = true; progress.hidden = true; updateButtons();
-  }
-});

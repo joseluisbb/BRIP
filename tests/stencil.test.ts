@@ -50,7 +50,7 @@ for(const scenario of [
 ])test(`stencil: branco opaco, transparência exterior e rotação com ${scenario.name}`,async()=>{
   const f=await fixture(scenario.inverted,scenario.pattern,scenario.opacity);
   const before=await render(f.bytes);const source=await PDFDocument.load(f.bytes,{updateMetadata:false});
-  const out=await editPdf(f.bytes,{kept:new Set(inventory(source).map(c=>c.id)),rectangle:[0,0,50,50],views:before.map(p=>p.view),dpi:null,decode});
+  const out=await editPdf(f.bytes,{kept:new Set(inventory(source).map(c=>c.id)),rectangles:[[0,0,50,50]],views:before.map(p=>p.view),decode});
   assert.equal(out.changed,2);const after=await render(out.bytes);
   for(let page=0;page<2;page++){
     const old=before[page],next=after[page];
@@ -72,4 +72,26 @@ for(const scenario of [
 test('resolução original também é identificada em stencil',async()=>{
   const f=await fixture(false,false,false);const doc=await pdfjs.getDocument({data:f.bytes,isEvalSupported:false}).promise;
   try{for(let i=1;i<=2;i++){const resolution=await originalResolution(await doc.getPage(i),pdfjs.OPS);assert.ok(resolution);assert.ok(Math.abs(resolution.x-36)<1e-6);assert.ok(Math.abs(resolution.y-36)<1e-6);}}finally{await doc.destroy();}
+});
+
+test('stencil aceita vários retângulos, elimina todos os bits abrangidos e conserva o exterior',async()=>{
+  const f=await fixture(true,true,true);const before=await render(f.bytes);const source=await PDFDocument.load(f.bytes,{updateMetadata:false});
+  const rectangles:[number,number,number,number][]=[[0,0,25,25],[15,15,40,40],[65,65,90,90]];
+  const out=await editPdf(f.bytes,{kept:new Set(inventory(source).map(c=>c.id)),rectangles,views:before.map(p=>p.view),decode});
+  assert.equal(out.changed,2);const after=await render(out.bytes);
+  for(let page=0;page<2;page++){
+    const old=before[page],next=after[page];
+    for(let y=0;y<next.height;y++)for(let x=0;x<next.width;x++){
+      const i=(y*next.width+x)*4;
+      const inside=rectangles.some(([l,t,r,b])=>x>next.width*l/100+2&&x<next.width*r/100-2&&y>next.height*t/100+2&&y<next.height*b/100-2);
+      const outside=rectangles.every(([l,t,r,b])=>x<next.width*l/100-3||x>next.width*r/100+3||y<next.height*t/100-3||y>next.height*b/100+3);
+      if(inside)assert.deepEqual([...next.pixels.subarray(i,i+4)],[255,255,255,255]);
+      if(outside)assert.deepEqual(next.pixels.subarray(i,i+4),old.pixels.subarray(i,i+4));
+    }
+  }
+  const parsed=await PDFDocument.load(out.bytes,{updateMetadata:false});
+  assert.equal(parsed.context.lookup(f.mask),undefined);
+  const masks=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('ImageMask')))==='true') as PDFRawStream[];
+  const bits=decodePDFRawStream(masks[0]).decode(),stride=Math.ceil(f.width/8);
+  for(const [l,t,r,b] of rectangles)for(let y=Math.ceil(f.height*t/100);y<Math.floor(f.height*b/100);y++)for(let x=Math.ceil(f.width*l/100);x<Math.floor(f.width*r/100);x++)assert.ok(bits[y*stride+(x>>3)]&(128>>(x&7)));
 });

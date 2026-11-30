@@ -7,7 +7,7 @@ import type { Rectangle } from './geometry.ts';
 
 export type PageView={width:number;height:number;transform:number[]};
 export type ImageDecoder=(pdf:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number)=>Promise<Uint8Array>;
-export type EditOptions={kept:Set<string>;rectangle:Rectangle;views:PageView[];dpi:number|null;decode:ImageDecoder;progress?:(page:number,total:number)=>void;cancelled?:()=>boolean};
+export type EditOptions={kept:Set<string>;rectangles:Rectangle[];views:PageView[];decode:ImageDecoder;progress?:(page:number,total:number)=>void;cancelled?:()=>boolean};
 export class Cancelled extends Error {}
 function decoded(stream:PDFObject|undefined){if(!(stream instanceof PDFRawStream))throw new Error('Fluxo de conteúdo PDF não suportado.');return binary(decodePDFRawStream(stream).decode());}
 function content(doc:PDFDocument,obj?:PDFObject):string {const resolved=lookup(doc,obj);if(!resolved)return '';if(resolved instanceof PDFArray)return resolved.asArray().map(ref=>content(doc,ref)).join('\n');return decoded(resolved);}
@@ -20,6 +20,7 @@ export function whitenPixels(rgba:Uint8Array,width:number,height:number,polygon:
   for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)if(aligned||intersects(polygon,x,y)){const index=(y*width+x)*4;rgba[index]=rgba[index+1]=rgba[index+2]=rgba[index+3]=255;}
 }
 export async function editPdf(input:Uint8Array,options:EditOptions){
+  if(!options.rectangles.length)throw new Error('Indica pelo menos um retângulo.');
   const doc=await PDFDocument.load(input,{updateMetadata:false});
   if(doc.isEncrypted)throw new Error('PDFs encriptados não são suportados.');
   applyChoices(doc,options.kept);
@@ -72,14 +73,12 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
       if(subtype!=='/Image'){used.add(sourceName);result.push(command);continue;}
       const display=multiply(view.transform as Matrix,current);
       const corners=[[0,0],[1,0],[1,1],[0,1]].map(p=>point(display,p[0],p[1]));
-      const rect=options.rectangle;const left=view.width*rect[0]/100,top=view.height*rect[1]/100,right=view.width*rect[2]/100,bottom=view.height*rect[3]/100;
-      const overlap=Math.max(...corners.map(p=>p[0]))>left&&Math.min(...corners.map(p=>p[0]))<right&&Math.max(...corners.map(p=>p[1]))>top&&Math.min(...corners.map(p=>p[1]))<bottom;
-      if(!overlap){used.add(sourceName);result.push(command);continue;}
+      const regions=options.rectangles.map(rect=>({left:view.width*rect[0]/100,top:view.height*rect[1]/100,right:view.width*rect[2]/100,bottom:view.height*rect[3]/100})).filter(({left,top,right,bottom})=>Math.max(...corners.map(p=>p[0]))>left&&Math.min(...corners.map(p=>p[0]))<right&&Math.max(...corners.map(p=>p[1]))>top&&Math.min(...corners.map(p=>p[1]))<bottom);
+      if(!regions.length){used.add(sourceName);result.push(command);continue;}
       const isStencil=valueText(source.dict.get(key('ImageMask')))==='true';
       const width=(source.dict.lookup(key('Width')) as PDFNumber).asNumber(),height=(source.dict.lookup(key('Height')) as PDFNumber).asNumber();
-      const outputWidth=options.dpi?Math.max(1,Math.ceil(Math.hypot(display[0],display[1])*options.dpi/72-1e-7)):width;
-      const outputHeight=options.dpi?Math.max(1,Math.ceil(Math.hypot(display[2],display[3])*options.dpi/72-1e-7)):height;
-      if(outputWidth*outputHeight>24_000_000||Math.max(outputWidth,outputHeight)>8192)throw new Error(`A imagem da página ${pageIndex+1} excede o limite de 24 milhões de píxeis ou 8192 píxeis por lado. Escolhe uma resolução inferior para continuar.`);
+      const outputWidth=width,outputHeight=height;
+      if(outputWidth*outputHeight>24_000_000||Math.max(outputWidth,outputHeight)>8192)throw new Error('A imagem da página '+(pageIndex+1)+' excede o limite de 24 milhões de píxeis ou 8192 píxeis por lado. Não é possível processá-la neste navegador mantendo a resolução original.');
       const mini=await PDFDocument.create();const miniPage=mini.addPage([width,height]);const copier=PDFObjectCopier.for(context,mini.context);
       const copied=copier.copy(source);copied.dict.delete(key('OC'));miniPage.node.set(key('Resources'),mini.context.obj({XObject:{Scan:mini.context.register(copied)}}));
       const colorSpaces=resources.get(key('ColorSpace'));if(colorSpaces)miniPage.node.Resources()!.set(key('ColorSpace'),copier.copy(colorSpaces));
@@ -87,13 +86,13 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
       const rgba=await options.decode(await mini.save({updateFieldAppearances:false}),width,height,outputWidth,outputHeight);
       if(rgba.length!==outputWidth*outputHeight*4)throw new Error('A imagem não foi descodificada por completo.');
       const inv=inverse(display);
-      const polygon:[[number,number],[number,number],[number,number],[number,number]]=[[left,top],[right,top],[right,bottom],[left,bottom]].map(p=>{const uv=point(inv,p[0],p[1]);return [uv[0]*outputWidth,(1-uv[1])*outputHeight];}) as typeof polygon;
+      const polygons=regions.map(({left,top,right,bottom})=>[[left,top],[right,top],[right,bottom],[left,bottom]].map(p=>{const uv=point(inv,p[0],p[1]);return [uv[0]*outputWidth,(1-uv[1])*outputHeight] as [number,number];}));
       if(isStencil){
         // A stencil has paint/transparent bits, not white pixels. Permanently clear
         // its covered bits, retaining inherited colours/patterns for all other bits.
         // A separate pixel mask supplies opaque white only where bits were erased.
         const white=new Uint8Array(rgba.length);
-        whitenPixels(white,outputWidth,outputHeight,polygon);
+        for(const polygon of polygons)whitenPixels(white,outputWidth,outputHeight,polygon);
         const stride=Math.ceil(outputWidth/8);const bits=new Uint8Array(stride*outputHeight);
         for(let y=0;y<outputHeight;y++)for(let x=0;x<outputWidth;x++){
           const offset=(y*outputWidth+x)*4;
@@ -112,7 +111,7 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
         // coloured mask in a new Form would change the pattern's base transform.
         result.push({op:'Do',args:[maskName.toString()]},{op:'q',args:[]},{op:'gs',args:[stateName.toString()]},{op:'Do',args:[whiteName.toString()]},{op:'Q',args:[]});images++;changed++;continue;
       }
-      whitenPixels(rgba,outputWidth,outputHeight,polygon);
+      for(const polygon of polygons)whitenPixels(rgba,outputWidth,outputHeight,polygon);
       const png=new Uint8Array(pngCodec.encode([rgba.buffer.slice(rgba.byteOffset,rgba.byteOffset+rgba.byteLength) as ArrayBuffer],outputWidth,outputHeight,0));
       const image=await doc.embedPng(png);await image.embed();
       const replacement=lookup(doc,image.ref) as PDFStream;

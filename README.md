@@ -8,20 +8,12 @@
 - [Descarregar BRIP.html para usar sem Internet](https://github.com/joseluisbb/BRIP/raw/refs/heads/main/dist/BRIP.html). Guardar e abrir num navegador moderno; não é necessário instalar dependências.
 
 1. Selecionar ou arrastar um PDF, ou experimentar o exemplo incluído.
-2. Definir `esquerda,topo,direita,fundo` em percentagem, ou desenhar o retângulo.
-3. Percorrer as páginas e confirmar a área.
+2. Definir `esquerda,topo,direita,fundo` em percentagem, um retângulo por linha, ou desenhar vários retângulos.
+3. Percorrer as páginas e confirmar todas as áreas.
 4. Escolher os **Elementos a conservar**. Todos os elementos encontrados começam selecionados.
 5. Clicar em **Gerar PDF**, depois em **Guardar PDF**.
 
 O original não é alterado. O resultado chama-se `nome-original-BRIP.pdf`.
-
-## Extrair texto por OCR
-
-O segundo retângulo é independente da área branca. Define as coordenadas em **Área para extrair texto (OCR)** ou escolhe **Área OCR (azul)** na pré-visualização e desenha, move ou ajusta os quatro lados. Escolhe português, inglês ou ambos e clica em **Extrair texto para TXT**, depois em **Guardar TXT**.
-
-O ficheiro `nome-original-OCR.txt` contém o texto da área indicada em todas as páginas, separado por número de página, em UTF-8 com BOM para compatibilidade com o Windows. A extração usa sempre o PDF original, antes do branqueamento, e pode ser feita sem gerar um novo PDF. As escolhas de elementos a conservar aplicam-se apenas ao PDF de saída.
-
-O motor Tesseract.js, o WASM e os modelos linguísticos estão incluídos no HTML; não há pedidos à Internet nem instalação. O OCR renderiza apenas a região necessária, normalmente a 300 ppp, reduzindo a resolução para áreas que ultrapassem 16 milhões de píxeis. A qualidade depende da digitalização e do idioma; é necessário rever o texto reconhecido. A extração pode ser cancelada.
 
 ## Coordenadas
 
@@ -34,24 +26,23 @@ A origem é o canto superior esquerdo da página apresentada, incluindo rotaçã
 | `0,0,25,50` | Canto superior esquerdo: 25% da largura e 50% da altura |
 | `45,45,55,55` | Centro: 10% da largura e 10% da altura |
 
-O mesmo retângulo proporcional é aplicado a todas as páginas. A referência é a área visível da página, que pode incluir margens à volta da digitalização.
+Todos os retângulos proporcionais são aplicados a todas as páginas. A referência é a área visível da página, que pode incluir margens à volta da digitalização.
 
-### Ajustar visualmente o retângulo
+### Criar, mover e remover retângulos
 
-- Arrastar o interior para mover, mantendo a largura e a altura.
-- Arrastar qualquer ponto dos quatro lados para esticar ou encolher. As pegas assinalam os lados e o cursor indica a direção do ajuste.
-- Arrastar fora da seleção para desenhar outra, ou usar **Novo retângulo** para desenhar em qualquer ponto da página, incluindo dentro da seleção atual.
-- As coordenadas em percentagem são atualizadas durante o movimento. O retângulo fica limitado à página e os lados não podem atravessar o lado oposto.
-- Com o retângulo focado, as setas movem-no; com uma pega focada, as setas ajustam esse lado. O passo é 0,1 ponto percentual, ou 1 com Shift.
-- Esc cancela o gesto e repõe as coordenadas anteriores. Rato, caneta e toque usam os mesmos gestos.
+- A caixa de coordenadas aceita várias linhas, uma por retângulo. Linhas vazias são ignoradas; linhas inválidas são identificadas e impedem gerar o PDF até serem corrigidas.
+- Arrastar fora dos retângulos acrescenta um novo à lista. **Novo retângulo** permite desenhar também por cima de áreas existentes. Os atalhos de áreas predefinidas acrescentam sempre uma linha.
+- Arrastar um retângulo move-o, sem alterar o seu tamanho nem os restantes. Os movimentos ficam limitados à página. As setas também permitem movê-lo, com passo maior usando Shift.
+- O rato não redimensiona nem apaga retângulos. Para alterar o tamanho, editar as coordenadas na respetiva linha. Para remover um retângulo, apagar essa linha. Os números na pré-visualização correspondem aos números das linhas.
+- Esc cancela apenas o gesto em curso, restaurando a lista anterior. Rato, caneta e toque usam os mesmos gestos.
 
 ## Branqueamento direto
 
-O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma o retângulo da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com PNG sem perdas. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.
+O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma todos os retângulos da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com PNG sem perdas. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.
 
 Não se sobrepõe um retângulo removível à imagem. O PDF é reescrito por completo, sem atualização incremental. Os objetos sem referências são eliminados, incluindo imagens substituídas que já não sejam usadas noutro local. Uma imagem usada por uma ocorrência não abrangida é mantida para essa ocorrência.
 
-As imagens **stencil (ImageMask)** também são suportadas, incluindo a interpretação invertida de bits. Os bits abrangidos são definitivamente apagados da máscara; uma imagem adicional fornece apenas os píxeis brancos opacos nessa área. Fora da área, a máscara mantém a cor, o padrão e a transparência herdados do documento. Mesmo retirando a imagem branca, os bits apagados não podem ser recuperados da máscara alterada. «Original» mantém as dimensões em píxeis e a resolução das máscaras também é identificada.
+As imagens **stencil (ImageMask)** também são suportadas, incluindo a interpretação invertida de bits. Os bits abrangidos são definitivamente apagados da máscara; uma imagem adicional fornece apenas os píxeis brancos opacos nessa área. Fora da área, a máscara mantém a cor, o padrão e a transparência herdados do documento. Mesmo retirando a imagem branca, os bits apagados não podem ser recuperados da máscara alterada. Mantêm-se sempre as dimensões em píxeis e a resolução das máscaras também é identificada.
 
 As páginas não são rasterizadas por inteiro. As caixas de página, rotação, texto, vetores e outros objetos conservados mantêm-se. Nas imagens alteradas, a compressão, o espaço de cor e a profundidade de cor podem mudar na descodificação e reencodificação; não se promete identidade binária.
 
@@ -80,10 +71,9 @@ O exemplo inclui uma assinatura **fictícia**, sem certificado válido, para dem
 
 ## Resolução e limitações
 
-- **Original**, por omissão, conserva a largura e altura em píxeis das imagens alteradas, sem exigir escolher ppp.
+- O novo PDF conserva sempre a largura e altura em píxeis das imagens alteradas. Não há opção de alterar a resolução. As dimensões físicas e as rotações das páginas são conservadas.
 - A resolução efetiva da página atual é mostrada a partir dos píxeis e do tamanho físico das imagens. Havendo várias, mostra-se a maior em cada eixo.
-- 72, 96, 120, 150, 200 e 300 ppp redimensionam apenas as imagens intersectadas.
-- Limite por imagem: 24 milhões de píxeis e 8192 píxeis por lado. Em «Original», a aplicação não reduz silenciosamente: informa e sugere uma resolução inferior.
+- Limite por imagem: 24 milhões de píxeis e 8192 píxeis por lado. A aplicação não reduz a resolução: informa quando não consegue processar uma imagem dentro desses limites.
 - PDFs encriptados e imagens inline ainda não são suportados. Conteúdo malformado e seleções de camadas inseparáveis são recusados com mensagem, sem disponibilizar um PDF parcial.
 - Imagens em padrões gráficos e aparências de anotações não são o alvo do branqueamento das imagens das páginas.
 - Pode ser necessário conservar em conjunto camadas com conteúdo partilhado; a aplicação informa quando não consegue separar a seleção.

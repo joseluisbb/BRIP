@@ -11,6 +11,33 @@ export function parseRectangle(value: string): Rectangle {
   return [left, top, right, bottom];
 }
 
+export function rectangleLines(value: string) {
+  const rectangles: {line: number; rectangle: Rectangle}[] = [];
+  const errors: string[] = [];
+  value.split(/\r?\n/).forEach((text, line) => {
+    if (!text.trim()) return;
+    try { rectangles.push({line, rectangle: parseRectangle(text)}); }
+    catch (error) { errors.push(`Linha ${line + 1}: ${(error as Error).message}`); }
+  });
+  return {rectangles, errors};
+}
+
+export function parseRectangles(value: string): Rectangle[] {
+  const {rectangles, errors} = rectangleLines(value);
+  if (errors.length) throw new Error(errors.join('\n'));
+  if (!rectangles.length) throw new Error('Indica pelo menos um retângulo, um por linha.');
+  return rectangles.map(item => item.rectangle);
+}
+
+export function writeRectangleLine(text: string, rectangle: Rectangle, line: number | null) {
+  const rounded = rectangle.map(v => Number(v.toFixed(6)));
+  const value = (rounded[0] < rounded[2] && rounded[1] < rounded[3] ? rounded : rectangle).join(',');
+  if (line === null) return text + (text && !text.endsWith('\n') ? '\n' : '') + value;
+  const lines = text.split(/\r?\n/);
+  lines[line] = value;
+  return lines.join('\n');
+}
+
 // Round outwards so every pixel touched by the rectangle is replaced.
 export function pixelRectangle(rect: Rectangle, width: number, height: number) {
   const x = Math.floor(rect[0] * width / 100);

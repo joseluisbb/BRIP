@@ -11,6 +11,27 @@ const decode:ImageDecoder=async(data,width,height,outWidth,outHeight)=>{
   const doc=await pdfjs.getDocument({data,isEvalSupported:false,useSystemFonts:true}).promise;
   const canvas=createCanvas(outWidth,outHeight);try{const page=await doc.getPage(1);await page.render({canvas:canvas as unknown as HTMLCanvasElement,viewport:page.getViewport({scale:1}),transform:[outWidth/width,0,0,outHeight/height,0,0],background:'rgba(0,0,0,0)'}).promise;return new Uint8Array(canvas.getContext('2d').getImageData(0,0,outWidth,outHeight).data);}finally{await doc.destroy();}
 };
+
+test('vários retângulos, incluindo sobrepostos, usam uma só descodificação e mantêm a resolução original',async()=>{
+  const f=await fixture();const doc=await PDFDocument.load(f.bytes,{updateMetadata:false});
+  const rectangles:[number,number,number,number][]=[[10,10,30,30],[20,20,40,40],[70,70,90,90]];
+  let calls=0;
+  const output=await editPdf(f.bytes,{kept:new Set(inventory(doc).map(c=>c.id)),rectangles,views:f.views,decode:async(...args)=>{
+    calls++;assert.equal(args[1],args[3]);assert.equal(args[2],args[4]);return decode(...args);
+  }});
+  assert.equal(calls,2);assert.equal(output.changed,2);
+  const parsed=await PDFDocument.load(output.bytes,{updateMetadata:false});
+  const images=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('Subtype')))==='/Image') as PDFRawStream[];
+  for(const image of images){assert.equal(image.dict.lookup(key('Width'))!.toString(),'120');assert.equal(image.dict.lookup(key('Height'))!.toString(),'180');}
+  const reader=await pdfjs.getDocument({data:output.bytes.slice(),isEvalSupported:false,useSystemFonts:true}).promise;
+  try{for(let n=1;n<=2;n++){
+    const page=await reader.getPage(n);const view=page.getViewport({scale:1});const canvas=createCanvas(view.width,view.height);
+    await page.render({canvas:canvas as unknown as HTMLCanvasElement,viewport:view}).promise;
+    const ctx=canvas.getContext('2d');
+    for(const [x,y]of [[15,15],[25,25],[35,35],[80,80]])assert.deepEqual([...ctx.getImageData(view.width*x/100,view.height*y/100,1,1).data],[255,255,255,255]);
+    assert.deepEqual([...ctx.getImageData(view.width*.55,view.height*.55,1,1).data],[176,34,51,255]);
+  }}finally{await reader.destroy();}
+});
 async function fixture(){
   const doc=await PDFDocument.create();doc.setTitle('Historical title');doc.setAuthor('Original author');
   const info=dict(doc,doc.context.trailerInfo.Info)!;info.set(key('ArchiveId'),PDFString.of('A-123'));
@@ -40,7 +61,7 @@ async function fixture(){
 test('branqueia imagens partilhadas e rodadas, preservando metadados, OCR e assinatura histórica',async()=>{
   const f=await fixture();const original=await PDFDocument.load(f.bytes,{updateMetadata:false});const choices=inventory(original);const kept=new Set(choices.map(c=>c.id));
   assert.ok(choices.some(c=>c.group==='Assinaturas'));assert.ok(choices.some(c=>c.group==='Metadados XMP'));assert.ok(choices.some(c=>c.group==='Anexos'));
-  const output=await editPdf(f.bytes,{kept,rectangle:[45,45,55,55],views:f.views,dpi:null,decode});assert.equal(output.changed,2);
+  const output=await editPdf(f.bytes,{kept,rectangles:[[45,45,55,55]],views:f.views,decode});assert.equal(output.changed,2);
   const parsed=await PDFDocument.load(output.bytes,{updateMetadata:false});assert.equal(parsed.getTitle(),'Historical title');assert.equal(parsed.getAuthor(),'Original author');
   const signature=fields(parsed).find(f=>f.type==='/Sig')!;assert.ok(signature);const signatureValue=dict(parsed,signature.node.get(key('V')))!;
   assert.deepEqual([...(signatureValue.lookup(key('Contents')) as PDFHexString).asBytes()],[0xDE,0xAD,0xBE,0xEF]);assert.deepEqual(array(parsed,signatureValue.get(key('ByteRange'))).map(v=>v.toString()),['0','10','20','30']);
@@ -55,7 +76,7 @@ test('remove elementos desmarcados e permite conservar só a assinatura históri
   const f=await fixture();const source=await PDFDocument.load(f.bytes,{updateMetadata:false});const choices=inventory(source);
   const signature=choices.find(c=>c.group==='Assinaturas'&&c.id.startsWith('field:'))!;
   const xmp=choices.find(c=>c.group==='Metadados XMP'&&c.label==='a:Note')!;
-  const output=await editPdf(f.bytes,{kept:new Set([signature.id,xmp.id]),rectangle:[0,0,25,50],views:f.views,dpi:null,decode});
+  const output=await editPdf(f.bytes,{kept:new Set([signature.id,xmp.id]),rectangles:[[0,0,25,50]],views:f.views,decode});
   const doc=await PDFDocument.load(output.bytes,{updateMetadata:false});assert.equal(doc.context.trailerInfo.Info,undefined);assert.equal(fields(doc).length,1);assert.equal(fields(doc)[0].type,'/Sig');assert.ok(!doc.catalog.has(key('Perms')));assert.ok(!doc.catalog.has(key('OCProperties')));
   const found=inventory(doc);assert.ok(found.some(c=>c.label==='a:Note'));assert.ok(!found.some(c=>c.label==='a:Id'));assert.ok(!found.some(c=>c.group==='Anexos'));assert.ok(!found.some(c=>c.group==='Anotações e ligações'));
   const reader=await pdfjs.getDocument({data:output.bytes.slice(),isEvalSupported:false,useSystemFonts:true}).promise;try{assert.equal((await(await reader.getPage(1)).getTextContent()).items.length,0);for(let i=1;i<=2;i++){const page=await reader.getPage(i);const viewport=page.getViewport({scale:1});const canvas=createCanvas(viewport.width,viewport.height);await page.render({canvas:canvas as unknown as HTMLCanvasElement,viewport}).promise;assert.deepEqual([...canvas.getContext('2d').getImageData(10,10,1,1).data],[255,255,255,255]);assert.deepEqual([...canvas.getContext('2d').getImageData(Math.floor(viewport.width*.8),Math.floor(viewport.height*.8),1,1).data],[176,34,51,255]);}}finally{await reader.destroy();}
@@ -68,6 +89,6 @@ test('imagens em formulários gráficos são editadas sem alterar outra ocorrên
   const source=await PDFDocument.create();const canvas=createCanvas(24,24);const ctx=canvas.getContext('2d');ctx.fillStyle='#b02233';ctx.fillRect(0,0,24,24);const png=canvas.toBuffer('image/png');const image=await source.embedPng(png);source.addPage([24,24]).drawImage(image,{x:0,y:0,width:24,height:24});
   const doc=await PDFDocument.create();const form=(await doc.embedPdf(await source.save()))[0];const direct=await doc.embedPng(png);const page=doc.addPage([96,48]);page.drawPage(form,{x:0,y:0,width:48,height:48});page.drawImage(direct,{x:48,y:0,width:48,height:48});
   const input=await doc.save();const reader=await pdfjs.getDocument({data:input.slice(),isEvalSupported:false}).promise;const view=(await reader.getPage(1)).getViewport({scale:1});await reader.destroy();
-  const editable=await PDFDocument.load(input,{updateMetadata:false});const output=await editPdf(input,{kept:new Set(inventory(editable).map(c=>c.id)),rectangle:[0,0,25,100],views:[view],dpi:null,decode});assert.equal(output.changed,1);
+  const editable=await PDFDocument.load(input,{updateMetadata:false});const output=await editPdf(input,{kept:new Set(inventory(editable).map(c=>c.id)),rectangles:[[0,0,25,100]],views:[view],decode});assert.equal(output.changed,1);
   const result=await pdfjs.getDocument({data:output.bytes.slice(),isEvalSupported:false}).promise;try{const page=await result.getPage(1);const canvas=createCanvas(96,48);await page.render({canvas:canvas as unknown as HTMLCanvasElement,viewport:page.getViewport({scale:1})}).promise;assert.deepEqual([...canvas.getContext('2d').getImageData(10,10,1,1).data],[255,255,255,255]);for(const x of [30,70])assert.deepEqual([...canvas.getContext('2d').getImageData(x,10,1,1).data],[176,34,51,255]);}finally{await result.destroy();}
 });

@@ -11,12 +11,9 @@
     "dev": "node scripts/serve.mjs"
   },
   "dependencies": {
-    "@tesseract.js-data/eng": "1.0.0",
-    "@tesseract.js-data/por": "1.0.0",
     "@xmldom/xmldom": "0.9.12",
     "pdf-lib": "1.17.1",
-    "pdfjs-dist": "5.4.624",
-    "tesseract.js": "7.0.0"
+    "pdfjs-dist": "5.4.624"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

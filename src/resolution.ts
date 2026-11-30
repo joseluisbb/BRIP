@@ -41,6 +41,13 @@ export async function originalResolution(page: PDFPageProxy, ops: typeof import(
     } else if (op === ops.paintFormXObjectEnd) matrix = stack.pop() ?? identity();
     else if (op === ops.paintImageXObject) record(args[1], args[2]);
     else if (op === ops.paintInlineImageXObject) record(args[0].width, args[0].height);
+    else if (op === ops.paintImageMaskXObject) record(args[0].width, args[0].height);
+    else if (op === ops.paintSolidColorImageMask) record(1,1);
+    else if (op === ops.paintImageMaskXObjectGroup) {
+      for(const entry of args[0])record(entry.width,entry.height,multiply(matrix,entry.transform));
+    } else if (op === ops.paintImageMaskXObjectRepeat) {
+      for(let j=0;j<args[5].length;j+=2)record(args[0].width,args[0].height,multiply(matrix,[args[1],args[2],args[3],args[4],args[5][j],args[5][j+1]]));
+    }
     else if (op === ops.paintInlineImageXObjectGroup) {
       for (const entry of args[1]) record(entry.w, entry.h, multiply(matrix, entry.transform));
     } else if (op === ops.paintImageXObjectRepeat) {

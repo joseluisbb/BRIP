@@ -16,8 +16,19 @@ for (const [index, dimensions] of [[0, [420,594]], [1,[594,420]], [2,[420,594]]]
     const color=center?[217,51,38]:line?[32,60,77]:[242,232,209];
     const offset=(y*width+x)*4;pixels.set([...color,255],offset);
   }
-  const image=await demo.embedPng(new Uint8Array(pngCodec.encode([pixels.buffer],width,height,0)));
-  page.drawImage(image,{x:0,y:0,width:dimensions[0],height:dimensions[1]});
+  if(index===1){
+    const stride=Math.ceil(width/8),bits=new Uint8Array(stride*height);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const offset=(y*width+x)*4;
+      if(pixels[offset]===242)bits[y*stride+(x>>3)]|=128>>(x&7);
+    }
+    const mask=demo.context.register(demo.context.flateStream(bits,{Type:'XObject',Subtype:'Image',ImageMask:true,BitsPerComponent:1,Width:width,Height:height}));
+    page.node.set(PDFName.of('Resources'),demo.context.obj({XObject:{Stencil:mask}}));
+    page.node.set(PDFName.of('Contents'),demo.context.register(demo.context.flateStream(`q 0.949 0.91 0.82 rg 0 0 ${dimensions[0]} ${dimensions[1]} re f Q q 0.125 0.235 0.302 rg ${dimensions[0]} 0 0 ${dimensions[1]} 0 0 cm /Stencil Do Q`)));
+  }else{
+    const image=await demo.embedPng(new Uint8Array(pngCodec.encode([pixels.buffer],width,height,0)));
+    page.drawImage(image,{x:0,y:0,width:dimensions[0],height:dimensions[1]});
+  }
   page.drawText(`OCR EXEMPLO PAGINA ${index+1}`,{x:15,y:30,font,size:12,opacity:0});
   if(index===2) page.setRotation(degrees(90));
 }

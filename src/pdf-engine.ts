@@ -75,7 +75,7 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
       const rect=options.rectangle;const left=view.width*rect[0]/100,top=view.height*rect[1]/100,right=view.width*rect[2]/100,bottom=view.height*rect[3]/100;
       const overlap=Math.max(...corners.map(p=>p[0]))>left&&Math.min(...corners.map(p=>p[0]))<right&&Math.max(...corners.map(p=>p[1]))>top&&Math.min(...corners.map(p=>p[1]))<bottom;
       if(!overlap){used.add(sourceName);result.push(command);continue;}
-      if(valueText(source.dict.get(key('ImageMask')))==='true')throw new Error('A área intersecta uma imagem stencil. Este formato ainda não é suportado no branqueamento direto.');
+      const isStencil=valueText(source.dict.get(key('ImageMask')))==='true';
       const width=(source.dict.lookup(key('Width')) as PDFNumber).asNumber(),height=(source.dict.lookup(key('Height')) as PDFNumber).asNumber();
       const outputWidth=options.dpi?Math.max(1,Math.ceil(Math.hypot(display[0],display[1])*options.dpi/72-1e-7)):width;
       const outputHeight=options.dpi?Math.max(1,Math.ceil(Math.hypot(display[2],display[3])*options.dpi/72-1e-7)):height;
@@ -88,6 +88,30 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
       if(rgba.length!==outputWidth*outputHeight*4)throw new Error('A imagem não foi descodificada por completo.');
       const inv=inverse(display);
       const polygon:[[number,number],[number,number],[number,number],[number,number]]=[[left,top],[right,top],[right,bottom],[left,bottom]].map(p=>{const uv=point(inv,p[0],p[1]);return [uv[0]*outputWidth,(1-uv[1])*outputHeight];}) as typeof polygon;
+      if(isStencil){
+        // A stencil has paint/transparent bits, not white pixels. Permanently clear
+        // its covered bits, retaining inherited colours/patterns for all other bits.
+        // A separate pixel mask supplies opaque white only where bits were erased.
+        const white=new Uint8Array(rgba.length);
+        whitenPixels(white,outputWidth,outputHeight,polygon);
+        const stride=Math.ceil(outputWidth/8);const bits=new Uint8Array(stride*outputHeight);
+        for(let y=0;y<outputHeight;y++)for(let x=0;x<outputWidth;x++){
+          const offset=(y*outputWidth+x)*4;
+          if(white[offset+3]||rgba[offset+3]<128)bits[y*stride+(x>>3)]|=128>>(x&7);
+        }
+        const editedMask=context.flateStream(bits,{Type:'XObject',Subtype:'Image',Width:outputWidth,Height:outputHeight,ImageMask:true,BitsPerComponent:1,Decode:[0,1]});
+        for(const k of ['OC','Metadata','Intent','Interpolate']){const v=source.dict.get(key(k));if(v)editedMask.dict.set(key(k),v);}
+        const whitePng=new Uint8Array(pngCodec.encode([white.buffer],outputWidth,outputHeight,0));
+        const whiteImage=await doc.embedPng(whitePng);await whiteImage.embed();
+        const oc=source.dict.get(key('OC'));if(oc)(lookup(doc,whiteImage.ref) as PDFStream).dict.set(key('OC'),oc);
+        const maskName=xobjects.uniqueKey('BRIPStencil');xobjects.set(maskName,context.register(editedMask));used.add(maskName);
+        const whiteName=xobjects.uniqueKey('BRIPWhite');xobjects.set(whiteName,whiteImage.ref);used.add(whiteName);
+        const states=dict(doc,local.get(key('ExtGState')))?.clone(context)??PDFDict.withContext(context);
+        const stateName=states.uniqueKey('BRIPWhiteState');states.set(stateName,context.obj({Type:'ExtGState',ca:1,CA:1,BM:'Normal',SMask:'None',OP:false,op:false}));local.set(key('ExtGState'),states);
+        // Keep the stencil in its original graphics context: nesting a pattern-
+        // coloured mask in a new Form would change the pattern's base transform.
+        result.push({op:'Do',args:[maskName.toString()]},{op:'q',args:[]},{op:'gs',args:[stateName.toString()]},{op:'Do',args:[whiteName.toString()]},{op:'Q',args:[]});images++;changed++;continue;
+      }
       whitenPixels(rgba,outputWidth,outputHeight,polygon);
       const png=new Uint8Array(pngCodec.encode([rgba.buffer.slice(rgba.byteOffset,rgba.byteOffset+rgba.byteLength) as ArrayBuffer],outputWidth,outputHeight,0));
       const image=await doc.embedPng(png);await image.embed();

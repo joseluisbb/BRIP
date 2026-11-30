@@ -34,6 +34,8 @@ O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos
 
 Não se sobrepõe um retângulo removível à imagem. O PDF é reescrito por completo, sem atualização incremental. Os objetos sem referências são eliminados, incluindo imagens substituídas que já não sejam usadas noutro local. Uma imagem usada por uma ocorrência não abrangida é mantida para essa ocorrência.
 
+As imagens **stencil (ImageMask)** também são suportadas, incluindo a interpretação invertida de bits. Os bits abrangidos são definitivamente apagados da máscara; uma imagem adicional fornece apenas os píxeis brancos opacos nessa área. Fora da área, a máscara mantém a cor, o padrão e a transparência herdados do documento. Mesmo retirando a imagem branca, os bits apagados não podem ser recuperados da máscara alterada. «Original» mantém as dimensões em píxeis e a resolução das máscaras também é identificada.
+
 As páginas não são rasterizadas por inteiro. As caixas de página, rotação, texto, vetores e outros objetos conservados mantêm-se. Nas imagens alteradas, a compressão, o espaço de cor e a profundidade de cor podem mudar na descodificação e reencodificação; não se promete identidade binária.
 
 **Só as imagens são branqueadas.** OCR, texto, camadas, miniaturas e anexos selecionados podem continuar a conter ou mostrar informação sobre a área. Um original incluído como anexo não é editado. A aplicação indica quantas imagens alterou e quantas páginas não tinham imagem intersectada. Texto e vetores não são rasterizados implicitamente para os branquear.
@@ -65,7 +67,7 @@ O exemplo inclui uma assinatura **fictícia**, sem certificado válido, para dem
 - A resolução efetiva da página atual é mostrada a partir dos píxeis e do tamanho físico das imagens. Havendo várias, mostra-se a maior em cada eixo.
 - 72, 96, 120, 150, 200 e 300 ppp redimensionam apenas as imagens intersectadas.
 - Limite por imagem: 24 milhões de píxeis e 8192 píxeis por lado. Em «Original», a aplicação não reduz silenciosamente: informa e sugere uma resolução inferior.
-- PDFs encriptados, imagens inline e imagens stencil intersectadas ainda não são suportados. Conteúdo malformado e seleções de camadas inseparáveis são recusados com mensagem, sem disponibilizar um PDF parcial.
+- PDFs encriptados e imagens inline ainda não são suportados. Conteúdo malformado e seleções de camadas inseparáveis são recusados com mensagem, sem disponibilizar um PDF parcial.
 - Imagens em padrões gráficos e aparências de anotações não são o alvo do branqueamento das imagens das páginas.
 - Pode ser necessário conservar em conjunto camadas com conteúdo partilhado; a aplicação informa quando não consegue separar a seleção.
 - Documentos extensos podem exceder a memória do navegador e o tamanho do resultado pode aumentar.
@@ -88,7 +90,7 @@ npm run dev
 
 Abrir `http://127.0.0.1:4173`. A compilação produz `dist/index.html` e `dist/BRIP.html` autónomos, avisos de bibliotecas e uma cópia em `docs/`. GitHub Pages: branch `main`, pasta `/docs`.
 
-Testes de píxeis de PDFs gerados, dimensões, rotação, eliminação de objetos antigos, conservação de OCR/metadados/assinaturas históricas e exclusão seletiva. Dependências fixadas no `package-lock.json`.
+Testes de píxeis de PDFs gerados, dimensões, rotação, eliminação de objetos antigos, conservação de OCR/metadados/assinaturas históricas e exclusão seletiva. Incluem máscaras stencil com cores, padrões, transparência, mistura e Decode invertido, verificando tanto o branco opaco como a eliminação efetiva dos bits e a conservação do exterior. Dependências fixadas no `package-lock.json`.
 
 ## Licença
 

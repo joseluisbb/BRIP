@@ -1,52 +1,82 @@
 # BRIP
 
-**Branqueamento Retangular de Imagens em PDF** — uma aplicação em português que substitui uma área retangular por branco em todas as páginas de um PDF. Funciona no navegador, inteiramente no computador do utilizador, sem carregar documentos para servidores.
+**Branqueamento Retangular de Imagens em PDF.** Altera os píxeis das imagens de um PDF e permite escolher os restantes elementos a conservar. O processamento decorre no computador do utilizador, sem enviar documentos.
 
-## Utilizar
+## Utilização
 
-- **Online:** depois de ativar o GitHub Pages (instruções abaixo), abrir [BRIP](https://joseluisbb.github.io/BRIP/).
-- **Sem Internet:** descarregar [BRIP.html](https://github.com/joseluisbb/BRIP/raw/refs/heads/main/dist/BRIP.html), guardar o ficheiro e abri-lo com dois cliques num navegador moderno. Na página `dist/BRIP.html` do GitHub, também é possível usar o botão de descarregar o ficheiro original.
+- [Abrir a aplicação](https://joseluisbb.github.io/BRIP/).
+- [Descarregar BRIP.html para usar sem Internet](https://github.com/joseluisbb/BRIP/raw/refs/heads/main/dist/BRIP.html). Guardar e abrir num navegador moderno; não é necessário instalar dependências.
 
-Não é necessário instalar Node.js, Python, extensões nem programas de edição de PDF. As dependências estão incluídas no HTML. Windows, macOS e Linux com Chrome, Edge ou Firefox recentes são os destinos previstos. Os navegadores e dispositivos impõem limites de memória.
+1. Selecionar ou arrastar um PDF, ou experimentar o exemplo incluído.
+2. Definir `esquerda,topo,direita,fundo` em percentagem, ou desenhar o retângulo.
+3. Percorrer as páginas e confirmar a área.
+4. Escolher os **Elementos a conservar**. Todos os elementos encontrados começam selecionados.
+5. Clicar em **Gerar PDF**, depois em **Guardar PDF**.
 
-1. Selecionar ou arrastar o PDF.
-2. Indicar `esquerda,topo,direita,fundo` em percentagem, ou desenhar na pré-visualização.
-3. Percorrer as páginas para confirmar a área e escolher a resolução.
-4. Clicar em **Gerar PDF** e depois **Guardar PDF**.
-
-O resultado tem o nome `nome-original-BRIP.pdf`. O original não é alterado.
+O original não é alterado. O resultado chama-se `nome-original-BRIP.pdf`.
 
 ## Coordenadas
 
-A origem é o canto superior esquerdo da página tal como é apresentada, incluindo a rotação da página. O eixo horizontal cresce para a direita e o vertical para baixo. Os valores vão de 0 a 100. Usar **ponto** para casas decimais.
+A origem é o canto superior esquerdo da página apresentada, incluindo rotação e CropBox. O eixo horizontal cresce para a direita; o vertical, para baixo. Usar ponto nas casas decimais.
 
 | Coordenadas | Área |
 | --- | --- |
-| `0,0,100,100` | Página inteira |
+| `0,0,100,100` | Toda a página |
 | `0,0,100,25` | Quarto superior da altura, a toda a largura |
 | `0,0,25,50` | Canto superior esquerdo: 25% da largura e 50% da altura |
 | `45,45,55,55` | Centro: 10% da largura e 10% da altura |
 
-O mesmo retângulo proporcional é aplicado a todas as páginas, mesmo quando têm dimensões diferentes. As coordenadas referem-se à área visível da página PDF, que pode incluir margens à volta da imagem digitalizada.
+O mesmo retângulo proporcional é aplicado a todas as páginas. A referência é a área visível da página, que pode incluir margens à volta da digitalização.
 
-## Como o conteúdo é eliminado
+## Branqueamento direto
 
-O PDF.js renderiza cada página numa imagem. O BRIP substitui por branco todos os píxeis abrangidos pelo retângulo, arredondando os limites para fora, e incorpora **apenas a imagem já alterada** num documento novo com pdf-lib. Usa PNG sem perdas. Os objetos, as imagens originais e uma eventual camada OCR não são copiados para o resultado.
+O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma o retângulo da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com PNG sem perdas. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.
 
-O novo PDF fica composto por imagens: perde texto pesquisável, ligações, marcadores, formulários e assinaturas digitais. As dimensões visíveis das páginas são preservadas. O PDF original continua a conter o conteúdo original e deve ser guardado ou tratado separadamente.
+Não se sobrepõe um retângulo removível à imagem. O PDF é reescrito por completo, sem atualização incremental. Os objetos sem referências são eliminados, incluindo imagens substituídas que já não sejam usadas noutro local. Uma imagem usada por uma ocorrência não abrangida é mantida para essa ocorrência.
 
-## Resolução e limites
+As páginas não são rasterizadas por inteiro. As caixas de página, rotação, texto, vetores e outros objetos conservados mantêm-se. Nas imagens alteradas, a compressão, o espaço de cor e a profundidade de cor podem mudar na descodificação e reencodificação; não se promete identidade binária.
 
-- 150, 200 ou 300 píxeis por polegada (ppp). A opção predefinida é 200 ppp.
-- Há uma nova rasterização: a resolução pode diferir da digitalização original e o tamanho do ficheiro pode aumentar.
-- Para páginas muito grandes, a resolução é reduzida para um máximo de 24 milhões de píxeis e 8192 píxeis por lado. A aplicação informa quando isso acontece.
-- O processamento é sequencial para limitar o uso de memória, mas o PDF final é construído em memória. Documentos muito extensos podem exceder a capacidade do navegador; nesse caso, reduzir a resolução ou dividir o documento.
-- PDFs com palavra-passe não são suportados nesta versão.
-- Sem telemetria, fontes remotas ou chamadas de rede durante o processamento. A política de segurança bloqueia ligações de rede a partir da aplicação.
+**Só as imagens são branqueadas.** OCR, texto, camadas, miniaturas e anexos selecionados podem continuar a conter ou mostrar informação sobre a área. Um original incluído como anexo não é editado. A aplicação indica quantas imagens alterou e quantas páginas não tinham imagem intersectada. Texto e vetores não são rasterizados implicitamente para os branquear.
+
+## Escolha dos elementos
+
+A lista inclui os elementos encontrados, com caixas individuais:
+
+- Texto e OCR, visível e invisível em conjunto; não inclui letras que sejam píxeis de imagens.
+- Camadas opcionais OCG, pelo nome.
+- Campos Info, incluindo campos personalizados e os valores.
+- Metadados XMP: propriedades RDF de primeiro nível e atributos; estruturas aninhadas são tratadas em conjunto. Pacotes não separáveis têm uma opção de pacote completo.
+- Campos de formulário; XFA como pacote completo.
+- Campos de assinatura, certificações Perms e dados de validação DSS.
+- Anotações, comentários e ligações por página.
+- Anexos, marcadores, estrutura de acessibilidade, rótulos de página, miniaturas e ações de documento.
+
+Há botões **Selecionar todos** e **Desmarcar todos**. Elementos fora das categorias apresentadas são conservados. A lista não é uma inspeção forense de todas as extensões privadas possíveis do formato PDF.
+
+### Assinaturas históricas
+
+O utilizador pode conservar os campos assinados, as aparências, os dados criptográficos e os campos vazios. Uma assinatura não é eliminada apenas por ficar inválida. A alteração do conteúdo e a reescrita impedem a assinatura anterior de validar o novo PDF; os dados conservados servem para referência histórica. O BRIP não assina novamente nem simula uma assinatura válida.
+
+O exemplo inclui uma assinatura **fictícia**, sem certificado válido, para demonstrar esta opção. Conservar separadamente o original para validar a assinatura original.
+
+## Resolução e limitações
+
+- **Original**, por omissão, conserva a largura e altura em píxeis das imagens alteradas, sem exigir escolher ppp.
+- A resolução efetiva da página atual é mostrada a partir dos píxeis e do tamanho físico das imagens. Havendo várias, mostra-se a maior em cada eixo.
+- 72, 96, 120, 150, 200 e 300 ppp redimensionam apenas as imagens intersectadas.
+- Limite por imagem: 24 milhões de píxeis e 8192 píxeis por lado. Em «Original», a aplicação não reduz silenciosamente: informa e sugere uma resolução inferior.
+- PDFs encriptados, imagens inline e imagens stencil intersectadas ainda não são suportados. Conteúdo malformado e seleções de camadas inseparáveis são recusados com mensagem, sem disponibilizar um PDF parcial.
+- Imagens em padrões gráficos e aparências de anotações não são o alvo do branqueamento das imagens das páginas.
+- Pode ser necessário conservar em conjunto camadas com conteúdo partilhado; a aplicação informa quando não consegue separar a seleção.
+- Documentos extensos podem exceder a memória do navegador e o tamanho do resultado pode aumentar.
+
+## Privacidade
+
+Sem envio de PDFs, telemetria, fontes remotas ou processamento num servidor. A política de segurança bloqueia chamadas de rede. JavaScript e ações do PDF não são executados pelo BRIP.
 
 ## Desenvolvimento
 
-O código da aplicação é TypeScript, HTML e CSS. Node.js 24 ou mais recente é necessário apenas para desenvolver/compilar, não para utilizar.
+TypeScript, HTML e CSS. Node.js 24+ apenas para desenvolvimento:
 
 ```sh
 npm ci
@@ -56,10 +86,10 @@ npm run build
 npm run dev
 ```
 
-Abrir `http://127.0.0.1:4173`. O comando de compilação produz `dist/index.html` e `dist/BRIP.html`, equivalentes e autónomos, e os avisos das bibliotecas em `dist/THIRD-PARTY-LICENSES.txt`.
+Abrir `http://127.0.0.1:4173`. A compilação produz `dist/index.html` e `dist/BRIP.html` autónomos, avisos de bibliotecas e uma cópia em `docs/`. GitHub Pages: branch `main`, pasta `/docs`.
 
-As versões das dependências estão fixadas no `package-lock.json`. Para publicar no GitHub Pages, selecionar **Deploy from a branch**, branch `main`, pasta `/docs`. O projeto mantém uma cópia da versão compilada nessa pasta.
+Testes de píxeis de PDFs gerados, dimensões, rotação, eliminação de objetos antigos, conservação de OCR/metadados/assinaturas históricas e exclusão seletiva. Dependências fixadas no `package-lock.json`.
 
 ## Licença
 
-MIT para o BRIP. As bibliotecas mantêm as suas próprias licenças; consultar [THIRD-PARTY-LICENSES.txt](dist/THIRD-PARTY-LICENSES.txt). Não há autenticação nem restrições de acesso na aplicação.
+MIT para o BRIP. Bibliotecas com as próprias licenças: [THIRD-PARTY-LICENSES.txt](dist/THIRD-PARTY-LICENSES.txt). Projeto público e aplicação sem autenticação.

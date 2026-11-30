@@ -1,6 +1,9 @@
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
-import { parseRectangle, pixelRectangle, renderScale, type Rectangle } from './geometry';
+import { parseRectangle, type Rectangle } from './geometry';
+import { originalResolution, describeResolution, type OriginalResolution } from './resolution';
+import { inventory, type Choice } from './inventory';
+import { editPdf, Cancelled, type PageView } from './pdf-engine';
 
 declare const BRIP_WORKER: string;
 declare const BRIP_DEMO: string;
@@ -20,6 +23,8 @@ class LocalWasm {
 }
 const workerUrl = URL.createObjectURL(new Blob([BRIP_WORKER], { type: 'text/javascript' }));
 pdfjs.GlobalWorkerOptions.workerPort = new Worker(workerUrl, { type: 'module' });
+const sharedWorker = pdfjs.PDFWorker.create({port:pdfjs.GlobalWorkerOptions.workerPort});
+const readerOptions = {worker:sharedWorker,isEvalSupported:false,useSystemFonts:true,stopAtErrors:true,useWorkerFetch:false,CMapReaderFactory:LocalCMaps,StandardFontDataFactory:LocalFonts,WasmFactory:LocalWasm};
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fileInput = el<HTMLInputElement>('file');
 const coords = el<HTMLInputElement>('coords');
@@ -42,6 +47,33 @@ let cancelled = false;
 let outputUrl: string | null = null;
 let loadId = 0;
 let previewId = 0;
+let resolutions = new Map<number, Promise<OriginalResolution>>();
+let originalBytes: Uint8Array | null = null;
+let choices: Choice[] = [];
+function showChoices(items:Choice[]) {
+  const container=el('choices');container.replaceChildren();
+  for(const group of [...new Set(items.map(item=>item.group))]){
+    const heading=document.createElement('h3');heading.textContent=group;container.append(heading);
+    for(const item of items.filter(i=>i.group===group)){
+      const label=document.createElement('label');label.className='choice';
+      const input=document.createElement('input');input.type='checkbox';input.checked=true;input.dataset.choice=item.id;
+      const text=document.createElement('span');const title=document.createElement('strong');title.textContent=item.label;text.append(title);
+      if(item.detail){const detail=document.createElement('small');detail.textContent=item.detail;text.append(detail);}
+      label.append(input,text);container.append(label);
+    }
+  }
+  el('preserve').hidden=false;
+}
+el('choices').addEventListener('change',clearOutput);
+for(const [id,checked]of [['select-all',true],['select-none',false]] as const)el(id).addEventListener('click',()=>{el('choices').querySelectorAll<HTMLInputElement>('input').forEach(input=>input.checked=checked);clearOutput();});
+function getResolution(page: pdfjs.PDFPageProxy) {
+  let resolution = resolutions.get(page.pageNumber);
+  if (!resolution) {
+    resolution = originalResolution(page, pdfjs.OPS);
+    resolutions.set(page.pageNumber, resolution);
+  }
+  return resolution;
+}
 
 function status(message: string, error = false) {
   el('status').textContent = message;
@@ -62,6 +94,7 @@ function updateButtons() {
   fileInput.disabled = busy;
   el<HTMLButtonElement>('demo').disabled = busy;
   el<HTMLFieldSetElement>('settings').disabled = busy;
+  el<HTMLFieldSetElement>('preserve').disabled = busy;
 }
 function updateSelection() {
   try {
@@ -88,6 +121,10 @@ async function showPage() {
   updateButtons();
   try {
     const page = await source.getPage(currentPage);
+    if (token !== previewId || source !== pdf) return;
+    const resolution = await getResolution(page);
+    if (token !== previewId || source !== pdf) return;
+    el('original-resolution').textContent = describeResolution(resolution);
     const base = page.getViewport({ scale: 1 });
     const viewport = page.getViewport({ scale: Math.min(1.7, 1200 / Math.max(base.width, base.height)) });
     const staging = document.createElement('canvas');
@@ -116,22 +153,28 @@ async function openFile(file?: File) {
   clearOutput();
   const previous = pdf;
   pdf = null;
+  originalBytes=null;choices=[];el('preserve').hidden=true;
+  resolutions = new Map();
   rendering = false;
   sheet.hidden = true;
   el('empty').hidden = false;
   el('page-label').textContent = 'Sem página';
+  el('original-resolution').textContent = 'Resolução original: seleciona um PDF para a consultar.';
   el('file-info').textContent = file.name;
   updateButtons();
   status('A abrir o documento…');
   try {
     await previous?.destroy();
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const task = pdfjs.getDocument({ data: bytes, isEvalSupported: false, useSystemFonts: true, stopAtErrors: true, useWorkerFetch: false, CMapReaderFactory: LocalCMaps, StandardFontDataFactory: LocalFonts, WasmFactory: LocalWasm });
+    const editable=await PDFDocument.load(bytes,{updateMetadata:false});
+    const detected=inventory(editable);
+    const task = pdfjs.getDocument({ data: bytes.slice(), ...readerOptions });
     // Passwords are not retained, requested or sent anywhere.
     task.onPassword = () => { void task.destroy(); };
     const document = await task.promise;
     if (token !== loadId) { await document.destroy(); return; }
     pdf = document;
+    originalBytes=bytes;choices=detected;showChoices(choices);
     currentPage = 1;
     name = file.name.replace(/\.pdf$/i, '') || 'documento';
     el('file-info').textContent = `${file.name} · ${pdf.numPages} página${pdf.numPages === 1 ? '' : 's'}`;
@@ -189,16 +232,21 @@ sheet.addEventListener('pointerup', finishDrag);
 sheet.addEventListener('pointercancel', finishDrag);
 cancel.addEventListener('click', () => { cancelled = true; cancel.disabled = true; status('A cancelar…'); });
 
-async function pngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Não foi possível converter a página.')), 'image/png'));
-  return new Uint8Array(await blob.arrayBuffer());
+async function decodeImage(data:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number) {
+  const imageDoc=await pdfjs.getDocument({data,...readerOptions}).promise;
+  const canvas=document.createElement('canvas');canvas.width=outputWidth;canvas.height=outputHeight;
+  try {
+    const page=await imageDoc.getPage(1);
+    await page.render({canvas,viewport:page.getViewport({scale:1}),transform:[outputWidth/width,0,0,outputHeight/height,0,0],background:'rgba(0,0,0,0)'}).promise;
+    return new Uint8Array(canvas.getContext('2d')!.getImageData(0,0,outputWidth,outputHeight).data);
+  }finally{canvas.width=canvas.height=1;await imageDoc.destroy();}
 }
 generate.addEventListener('click', async () => {
-  if (!pdf || busy) return;
+  if (!pdf || !originalBytes || busy) return;
   let rect: Rectangle;
   try { rect = parseRectangle(coords.value); } catch { updateSelection(); return; }
   const source = pdf;
-  const dpi = Number(el<HTMLSelectElement>('dpi').value);
+  const resolutionOption = el<HTMLSelectElement>('dpi').value;
   busy = true;
   cancelled = false;
   clearOutput();
@@ -207,53 +255,25 @@ generate.addEventListener('click', async () => {
   cancel.disabled = false;
   progress.hidden = false;
   progress.value = 0;
-  let limited = false;
   try {
-    const output = await PDFDocument.create();
-    output.setCreator('BRIP');
-    output.setProducer('BRIP');
-    for (let index = 1; index <= source.numPages; index++) {
-      if (cancelled) break;
-      status(`A processar página ${index} de ${source.numPages}…`);
-      await new Promise(resolve => setTimeout(resolve, 0));
-      const page = await source.getPage(index);
-      const base = page.getViewport({ scale: 1 });
-      const scale = renderScale(base.width, base.height, dpi);
-      if (scale < dpi / 72 - 0.001) limited = true;
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      try {
-        await page.render({ canvas, viewport, background: '#ffffff' }).promise;
-        if (cancelled) break;
-        const area = pixelRectangle(rect, canvas.width, canvas.height);
-        const context = canvas.getContext('2d')!;
-        context.fillStyle = '#ffffff';
-        context.fillRect(area.x, area.y, area.width, area.height);
-        // Only the already whitened raster enters a new document. Never copy source objects.
-        const image = await output.embedPng(await pngBytes(canvas));
-        output.addPage([base.width, base.height]).drawImage(image, { x: 0, y: 0, width: base.width, height: base.height });
-        await image.embed();
-      } finally {
-        canvas.width = canvas.height = 1;
-        page.cleanup();
-      }
-      progress.value = index / source.numPages * 100;
-    }
-    if (cancelled) { status('Operação cancelada. Podes tentar novamente.'); return; }
-    status('A preparar o ficheiro final…');
-    const bytes = await output.save();
+    const views:PageView[]=[];for(let index=1;index<=source.numPages;index++)views.push((await source.getPage(index)).getViewport({scale:1}));
+    // This PDF.js version shares page mapping between documents. Decode image PDFs
+    // sequentially, then reopen the original before re-enabling preview or export.
+    await source.destroy();pdf=null;
+    const kept=new Set([...el('choices').querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.dataset.choice!));
+    const output=await editPdf(originalBytes,{kept,rectangle:rect,views,dpi:resolutionOption==='original'?null:Number(resolutionOption),decode:decodeImage,cancelled:()=>cancelled,progress:(page,total)=>{status(`A processar página ${page} de ${total}…`);progress.value=(page-1)/total*100;}});
+    const bytes = output.bytes;
     if (cancelled) { status('Operação cancelada.'); return; }
     outputUrl = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));
     result.href = outputUrl;
     result.download = `${name}-BRIP.pdf`;
     result.hidden = false;
-    status(`PDF pronto. Usa «Guardar PDF».${limited ? ' A resolução de páginas muito grandes foi reduzida para respeitar o limite de memória.' : ''}`);
+    status(`PDF pronto. ${output.changed} imagem(ns) branqueada(s).${output.skippedPages ? ` ${output.skippedPages} página(s) sem imagem intersectada: o conteúdo conservado não foi branqueado nessas páginas.` : ''} Usa «Guardar PDF».`);
   } catch (error) {
     console.error(error);
-    status('Não foi possível gerar o PDF. Para documentos grandes, experimenta 150 ppp ou divide o documento.', true);
+    status(error instanceof Cancelled?'Operação cancelada.':(error as Error).message||'Não foi possível gerar o PDF.', !(error instanceof Cancelled));
   } finally {
+    if(originalBytes){try{pdf=await pdfjs.getDocument({data:originalBytes.slice(),...readerOptions}).promise;await showPage();}catch{pdf=null;status('Não foi possível reabrir a pré-visualização. Seleciona novamente o PDF.',true);}}
     busy = false;
     cancel.hidden = true;
     progress.hidden = true;

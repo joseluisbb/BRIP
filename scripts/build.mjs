@@ -1,17 +1,31 @@
 import { build } from 'esbuild';
 import { readFile, mkdir, writeFile, readdir, cp } from 'node:fs/promises';
 const worker = await readFile('node_modules/pdfjs-dist/build/pdf.worker.mjs', 'utf8');
-const { PDFDocument, StandardFonts, rgb, degrees } = await import('pdf-lib');
+const { PDFDocument, StandardFonts, PDFString, PDFHexString, PDFName, degrees } = await import('pdf-lib');
+const upngModule = await import('@pdf-lib/upng');
+const pngCodec = upngModule.default.default ?? upngModule.default;
 const demo = await PDFDocument.create();
+demo.setTitle('Exemplo BRIP');demo.setAuthor('BRIP');
 const font = await demo.embedFont(StandardFonts.Helvetica);
 for (const [index, dimensions] of [[0, [420,594]], [1,[594,420]], [2,[420,594]]]) {
   const page = demo.addPage(dimensions);
-  page.drawRectangle({x:0,y:0,width:dimensions[0],height:dimensions[1],color:rgb(.95,.91,.82)});
-  for (let y=30;y<dimensions[1];y+=30) page.drawText(`BRIP - EXEMPLO - PAGINA ${index+1} - TEXTO`,{x:15,y,font,size:12,color:rgb(.1,.2,.3)});
-  page.drawRectangle({x:dimensions[0]*.45,y:dimensions[1]*.45,width:dimensions[0]*.1,height:dimensions[1]*.1,color:rgb(.85,.2,.15)});
+  const width=dimensions[0]*2,height=dimensions[1]*2;const pixels=new Uint8Array(width*height*4);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const center=x>=width*.45&&x<width*.55&&y>=height*.45&&y<height*.55;
+    const line=y%60>=28&&y%60<33&&x>=30&&x<width-35;
+    const color=center?[217,51,38]:line?[32,60,77]:[242,232,209];
+    const offset=(y*width+x)*4;pixels.set([...color,255],offset);
+  }
+  const image=await demo.embedPng(new Uint8Array(pngCodec.encode([pixels.buffer],width,height,0)));
+  page.drawImage(image,{x:0,y:0,width:dimensions[0],height:dimensions[1]});
+  page.drawText(`OCR EXEMPLO PAGINA ${index+1}`,{x:15,y:30,font,size:12,opacity:0});
   if(index===2) page.setRotation(degrees(90));
 }
-const demoBase64 = Buffer.from(await demo.save()).toString('base64');
+const demoPage=demo.getPage(0);
+const signature=demo.context.register(demo.context.obj({Type:'Sig',Filter:'Adobe.PPKLite',SubFilter:'adbe.pkcs7.detached',ByteRange:[0,1,2,3],Contents:PDFHexString.of('DEADBEEF'),Name:PDFString.of('Exemplo fictício, sem certificado válido')}));
+const signatureField=demo.context.register(demo.context.obj({Type:'Annot',Subtype:'Widget',FT:'Sig',T:PDFString.of('Assinatura histórica de demonstração'),V:signature,Rect:[0,0,1,1],P:demoPage.ref,F:4}));
+demo.catalog.set(PDFName.of('AcroForm'),demo.context.obj({Fields:[signatureField]}));demoPage.node.addAnnot(signatureField);
+const demoBase64 = Buffer.from(await demo.save({updateFieldAppearances:false})).toString('base64');
 const assets = {};
 for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
   for (const file of await readdir(`node_modules/pdfjs-dist/${directory}`)) {
@@ -29,7 +43,7 @@ await writeFile('dist/index.html', html);
 await writeFile('dist/BRIP.html', html);
 await writeFile('dist/.nojekyll', '');
 let notices = 'BRIP - Bibliotecas de terceiros\n\n';
-for (const name of ['pdfjs-dist', 'pdf-lib', '@pdf-lib/standard-fonts', '@pdf-lib/upng', 'pako', 'tslib']) {
+for (const name of ['pdfjs-dist', 'pdf-lib', '@pdf-lib/standard-fonts', '@pdf-lib/upng', 'pako', 'tslib','@xmldom/xmldom']) {
   let license;
   for (const file of ['LICENSE', 'LICENSE.txt', 'LICENSE.md']) {
     try { license = await readFile(`node_modules/${name}/${file}`, 'utf8'); break; } catch {}

@@ -15,6 +15,14 @@
 
 O original não é alterado. O resultado chama-se `nome-original-BRIP.pdf`.
 
+## Extrair texto por OCR
+
+O segundo retângulo é independente da área branca. Define as coordenadas em **Área para extrair texto (OCR)** ou escolhe **Área OCR (azul)** na pré-visualização e desenha, move ou ajusta os quatro lados. Escolhe português, inglês ou ambos e clica em **Extrair texto para TXT**, depois em **Guardar TXT**.
+
+O ficheiro `nome-original-OCR.txt` contém o texto da área indicada em todas as páginas, separado por número de página, em UTF-8 com BOM para compatibilidade com o Windows. A extração usa sempre o PDF original, antes do branqueamento, e pode ser feita sem gerar um novo PDF. As escolhas de elementos a conservar aplicam-se apenas ao PDF de saída.
+
+O motor Tesseract.js, o WASM e os modelos linguísticos estão incluídos no HTML; não há pedidos à Internet nem instalação. O OCR renderiza apenas a região necessária, normalmente a 300 ppp, reduzindo a resolução para áreas que ultrapassem 16 milhões de píxeis. A qualidade depende da digitalização e do idioma; é necessário rever o texto reconhecido. A extração pode ser cancelada.
+
 ## Coordenadas
 
 A origem é o canto superior esquerdo da página apresentada, incluindo rotação e CropBox. O eixo horizontal cresce para a direita; o vertical, para baixo. Usar ponto nas casas decimais.

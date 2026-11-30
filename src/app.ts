@@ -1,3 +1,4 @@
+import { extractText } from './ocr';
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import { parseRectangle, type Rectangle } from './geometry';
@@ -28,7 +29,12 @@ const sharedWorker = pdfjs.PDFWorker.create({port:pdfjs.GlobalWorkerOptions.work
 const readerOptions = {worker:sharedWorker,isEvalSupported:false,useSystemFonts:true,stopAtErrors:true,useWorkerFetch:false,CMapReaderFactory:LocalCMaps,StandardFontDataFactory:LocalFonts,WasmFactory:LocalWasm};
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const fileInput = el<HTMLInputElement>('file');
-const coords = el<HTMLInputElement>('coords');
+const whiteCoords = el<HTMLInputElement>('coords');
+const ocrCoords = el<HTMLInputElement>('ocr-coords');
+let coords = whiteCoords;
+let ocrAbort: AbortController | null = null;
+let textUrl: string | null = null;
+const ocrButton = el<HTMLButtonElement>('extract-text');
 const generate = el<HTMLButtonElement>('generate');
 const preview = el<HTMLCanvasElement>('preview');
 const sheet = el<HTMLDivElement>('sheet');
@@ -84,6 +90,10 @@ function status(message: string, error = false) {
   el('status').textContent = message;
   el('status').classList.toggle('error', error);
 }
+function clearText() {
+  el('text-result').hidden = true; el('text-result').removeAttribute('href');
+  if (textUrl) URL.revokeObjectURL(textUrl); textUrl = null;
+}
 function clearOutput() {
   result.hidden = true;
   result.removeAttribute('href');
@@ -93,7 +103,12 @@ function clearOutput() {
 function updateButtons() {
   let valid = true;
   try { parseRectangle(coords.value); } catch { valid = false; }
+  try { parseRectangle(whiteCoords.value); valid = true; } catch { valid = false; }
   generate.disabled = !pdf || busy || rendering || !!interaction || !valid;
+  try { parseRectangle(ocrCoords.value); valid = true; } catch { valid = false; }
+  ocrButton.disabled = !pdf || busy || rendering || !!interaction || !valid;
+  el<HTMLFieldSetElement>('ocr-settings').disabled = busy || !!interaction;
+  el<HTMLSelectElement>('edit-area').disabled = busy || rendering || !!interaction;
   prev.disabled = !pdf || busy || rendering || !!interaction || currentPage <= 1;
   next.disabled = !pdf || busy || rendering || !!interaction || currentPage >= pdf.numPages;
   newRectangle.disabled = !pdf || busy || rendering || !!interaction;
@@ -106,7 +121,7 @@ function updateButtons() {
 function updateSelection() {
   try {
     const rect = parseRectangle(coords.value);
-    el('validation').textContent = '';
+    el(coords === whiteCoords ? 'validation' : 'ocr-validation').textContent = '';
     coords.setAttribute('aria-invalid', 'false');
     selection.style.left = `${rect[0]}%`;
     selection.style.top = `${rect[1]}%`;
@@ -115,10 +130,18 @@ function updateSelection() {
     selection.setAttribute('aria-label', `Retângulo selecionado: ${rect.join(', ')} por cento. Usa as setas para mover.`);
     selection.hidden = !mask.checked;
   } catch (error) {
-    el('validation').textContent = (error as Error).message;
+    el(coords === whiteCoords ? 'validation' : 'ocr-validation').textContent = (error as Error).message;
     coords.setAttribute('aria-invalid', 'true');
     selection.hidden = true;
   }
+  const other = el('other-selection');
+  try {
+    const rect = parseRectangle((coords === whiteCoords ? ocrCoords : whiteCoords).value);
+    other.style.left = rect[0]+'%'; other.style.top = rect[1]+'%';
+    other.style.width = (rect[2]-rect[0])+'%'; other.style.height = (rect[3]-rect[1])+'%';
+    other.hidden = !mask.checked;
+  } catch { other.hidden = true; }
+  sheet.dataset.area = coords === ocrCoords ? 'ocr' : 'white';
   updateButtons();
 }
 async function showPage() {
@@ -159,7 +182,7 @@ async function openFile(file?: File) {
   const token = ++loadId;
   setDrawMode(false);
   ++previewId;
-  clearOutput();
+  clearOutput(); clearText();
   const previous = pdf;
   pdf = null;
   originalBytes=null;choices=[];el('preserve').hidden=true;
@@ -202,10 +225,20 @@ const drop = el('drop');
 drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('dragover'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
 drop.addEventListener('drop', event => { event.preventDefault(); drop.classList.remove('dragover'); void openFile(event.dataTransfer?.files[0]); });
-coords.addEventListener('input', () => { clearOutput(); updateSelection(); });
+for (const input of [whiteCoords, ocrCoords]) input.addEventListener('input', () => {
+  if (input === whiteCoords) clearOutput(); else clearText();
+  el<HTMLSelectElement>('edit-area').value = input === whiteCoords ? 'white' : 'ocr';
+  coords = input; updateSelection();
+});
+el('edit-area').addEventListener('change', () => {
+  coords = el<HTMLSelectElement>('edit-area').value === 'ocr' ? ocrCoords : whiteCoords;
+  setDrawMode(false); updateSelection();
+});
+el('ocr-language').addEventListener('change', clearText);
 mask.addEventListener('change', updateSelection);
 el('dpi').addEventListener('change', clearOutput);
 document.querySelectorAll<HTMLButtonElement>('[data-rect]').forEach(button => button.addEventListener('click', () => {
+  coords = whiteCoords; el<HTMLSelectElement>('edit-area').value = 'white';
   coords.value = button.dataset.rect!; clearOutput(); updateSelection();
 }));
 prev.addEventListener('click', () => { --currentPage; void showPage(); });
@@ -225,7 +258,7 @@ function setDrawMode(enabled: boolean) {
 }
 function writeRectangle(rect: Rectangle) {
   const value = rect.map(v => Number(v.toFixed(2))).join(',');
-  if (value !== coords.value) { coords.value = value; clearOutput(); }
+  if (value !== coords.value) { coords.value = value; if (coords === whiteCoords) clearOutput(); else clearText(); }
   mask.checked = true;
   updateSelection();
 }
@@ -272,7 +305,7 @@ function finishDrag(cancelled = false) {
   if (!drag) return;
   interaction = null;
   delete sheet.dataset.interaction;
-  if (cancelled) { coords.value = drag.previous; clearOutput(); }
+  if (cancelled) { coords.value = drag.previous; if (coords === whiteCoords) clearOutput(); else clearText(); }
   if (sheet.hasPointerCapture(drag.pointer)) sheet.releasePointerCapture(drag.pointer);
   setDrawMode(false);
   updateSelection();
@@ -299,7 +332,7 @@ selection.addEventListener('keydown', event => {
   writeRectangle(edge ? resizeRectangle(rect, edge, edge === 'left' || edge === 'right' ? dx : dy, minimumSize(edge)) : moveRectangle(rect, dx, dy));
 });
 window.addEventListener('resize', () => { if (interaction) finishDrag(true); });
-cancel.addEventListener('click', () => { cancelled = true; cancel.disabled = true; status('A cancelar…'); });
+cancel.addEventListener('click', () => { cancelled = true; ocrAbort?.abort(); cancel.disabled = true; status('A cancelar…'); });
 
 async function decodeImage(data:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number) {
   const imageDoc=await pdfjs.getDocument({data,...readerOptions}).promise;
@@ -313,7 +346,7 @@ async function decodeImage(data:Uint8Array,width:number,height:number,outputWidt
 generate.addEventListener('click', async () => {
   if (!pdf || !originalBytes || busy) return;
   let rect: Rectangle;
-  try { rect = parseRectangle(coords.value); } catch { updateSelection(); return; }
+  try { rect = parseRectangle(whiteCoords.value); } catch { updateSelection(); return; }
   const source = pdf;
   const resolutionOption = el<HTMLSelectElement>('dpi').value;
   busy = true;
@@ -350,3 +383,27 @@ generate.addEventListener('click', async () => {
   }
 });
 updateSelection();
+
+ocrButton.addEventListener('click', async () => {
+  if (!pdf || busy || rendering) return;
+  let rectangle: Rectangle;
+  try { rectangle = parseRectangle(ocrCoords.value); } catch { return; }
+  busy = true; cancelled = false; clearText(); updateButtons();
+  const controller = new AbortController(); ocrAbort = controller;
+  cancel.hidden = false; cancel.disabled = false; progress.hidden = false; progress.value = 0;
+  status('A iniciar o OCR local…');
+  try {
+    const text = await extractText(pdf, rectangle, el<HTMLSelectElement>('ocr-language').value.split('+'), controller.signal, (page,total,fraction) => {
+      if (controller.signal.aborted) return;
+      status(page ? 'OCR: página '+page+' de '+total+'…' : 'A preparar o motor e o idioma OCR…');
+      progress.value = page ? (page - 1 + fraction) / total * 100 : 0;
+    });
+    textUrl = URL.createObjectURL(new Blob(['﻿', text], {type:'text/plain;charset=utf-8'}));
+    const link = el<HTMLAnchorElement>('text-result'); link.href = textUrl; link.download = name+'-OCR.txt'; link.hidden = false;
+    status('Texto pronto. Usa «Guardar TXT». O PDF original foi mantido.');
+  } catch (error) {
+    status(controller.signal.aborted ? 'OCR cancelado.' : 'Não foi possível extrair o texto: '+String(error), !controller.signal.aborted);
+  } finally {
+    ocrAbort = null; busy = false; cancel.hidden = true; progress.hidden = true; updateButtons();
+  }
+});

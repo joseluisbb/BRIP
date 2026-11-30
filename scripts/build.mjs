@@ -4,6 +4,7 @@ const worker = await readFile('node_modules/pdfjs-dist/build/pdf.worker.mjs', 'u
 const { PDFDocument, StandardFonts, PDFString, PDFHexString, PDFName, degrees } = await import('pdf-lib');
 const upngModule = await import('@pdf-lib/upng');
 const pngCodec = upngModule.default.default ?? upngModule.default;
+const {createCanvas, ImageData} = await import('@napi-rs/canvas');
 const demo = await PDFDocument.create();
 demo.setTitle('Exemplo BRIP');demo.setAuthor('BRIP');
 const font = await demo.embedFont(StandardFonts.Helvetica);
@@ -16,6 +17,12 @@ for (const [index, dimensions] of [[0, [420,594]], [1,[594,420]], [2,[420,594]]]
     const color=center?[217,51,38]:line?[32,60,77]:[242,232,209];
     const offset=(y*width+x)*4;pixels.set([...color,255],offset);
   }
+  const textCanvas=createCanvas(width,height), textContext=textCanvas.getContext('2d');
+  textContext.putImageData(new ImageData(new Uint8ClampedArray(pixels),width,height),0,0);
+  textContext.fillStyle='#f2e8d1';textContext.fillRect(20,10,width-40,115);
+  textContext.fillStyle='#203c4d';textContext.font='bold 38px sans-serif';
+  textContext.fillText(`BRIP OCR - PAGINA ${index+1}`,35,65);
+  pixels.set(textContext.getImageData(0,0,width,height).data);
   if(index===1){
     const stride=Math.ceil(width/8),bits=new Uint8Array(stride*height);
     for(let y=0;y<height;y++)for(let x=0;x<width;x++){
@@ -44,7 +51,14 @@ for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
     assets[file] = (await readFile(`node_modules/pdfjs-dist/${directory}/${file}`)).toString('base64');
   }
 }
-const bundle = await build({ entryPoints: ['src/app.ts'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, define: { BRIP_WORKER: JSON.stringify(worker), BRIP_ASSETS: JSON.stringify(assets), BRIP_DEMO: JSON.stringify(demoBase64) }, legalComments: 'inline' });
+// The portable core embeds WASM; preloading it avoids all worker/CDN fetches.
+let ocrWorker = await readFile('node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', 'utf8') + '\n;self.TesseractCore=TesseractCore;\n' + await readFile('node_modules/tesseract.js/dist/worker.min.js', 'utf8');
+const ocrLanguages = {};
+for (const code of ['por', 'eng']) ocrLanguages[code] = (await readFile('node_modules/@tesseract.js-data/'+code+'/4.0.0_best_int/'+code+'.traineddata.gz')).toString('base64');
+// Serve only the two embedded language files within the isolated OCR worker.
+// String language names avoid the upstream v7 Lang-object initialization bug.
+ocrWorker += '\n;{ const languages = '+JSON.stringify(ocrLanguages)+'; self.fetch = async input => { const code = String(input).match(/^brip-local:\\/([a-z]+)\\.traineddata\\.gz$/)?.[1]; if (!code || !languages[code]) throw Error("Recurso OCR não incluído"); return new Response(Uint8Array.from(atob(languages[code]), c => c.charCodeAt(0))); }; }';
+const bundle = await build({ entryPoints: ['src/app.ts'], bundle: true, minify: true, format: 'iife', target: 'es2022', write: false, define: { BRIP_OCR_WORKER: JSON.stringify(ocrWorker), BRIP_WORKER: JSON.stringify(worker), BRIP_ASSETS: JSON.stringify(assets), BRIP_DEMO: JSON.stringify(demoBase64) }, legalComments: 'inline' });
 const template = await readFile('src/template.html', 'utf8');
 const css = await readFile('src/style.css', 'utf8');
 const script = bundle.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
@@ -54,7 +68,7 @@ await writeFile('dist/index.html', html);
 await writeFile('dist/BRIP.html', html);
 await writeFile('dist/.nojekyll', '');
 let notices = 'BRIP - Bibliotecas de terceiros\n\n';
-for (const name of ['pdfjs-dist', 'pdf-lib', '@pdf-lib/standard-fonts', '@pdf-lib/upng', 'pako', 'tslib','@xmldom/xmldom']) {
+for (const name of ['pdfjs-dist', 'pdf-lib', '@pdf-lib/standard-fonts', '@pdf-lib/upng', 'pako', 'tslib','@xmldom/xmldom', 'tesseract.js', 'tesseract.js-core']) {
   let license;
   for (const file of ['LICENSE', 'LICENSE.txt', 'LICENSE.md']) {
     try { license = await readFile(`node_modules/${name}/${file}`, 'utf8'); break; } catch {}
@@ -67,6 +81,7 @@ for (const directory of ['cmaps', 'standard_fonts', 'wasm']) {
     if (file.startsWith('LICENSE')) notices += `\n===== PDF.js ${directory}/${file} =====\n${await readFile(`node_modules/pdfjs-dist/${directory}/${file}`, 'utf8')}\n`;
   }
 }
+notices += '\n===== Portuguese and English trained data =====\nTesseract tessdata models: Apache License 2.0. https://github.com/tesseract-ocr/tessdata_best/blob/main/LICENSE\nPackages @tesseract.js-data/por and /eng: MIT. https://github.com/naptha/tessdata\n';
 await writeFile('dist/THIRD-PARTY-LICENSES.txt', notices);
 await cp('dist', 'docs', { recursive: true });
 console.log(`BRIP compilado: ${(Buffer.byteLength(html) / 1024 / 1024).toFixed(1)} MB por HTML, sem recursos externos.`);

@@ -28,6 +28,15 @@ A origem é o canto superior esquerdo da página apresentada, incluindo rotaçã
 
 O mesmo retângulo proporcional é aplicado a todas as páginas. A referência é a área visível da página, que pode incluir margens à volta da digitalização.
 
+### Ajustar visualmente o retângulo
+
+- Arrastar o interior para mover, mantendo a largura e a altura.
+- Arrastar qualquer ponto dos quatro lados para esticar ou encolher. As pegas assinalam os lados e o cursor indica a direção do ajuste.
+- Arrastar fora da seleção para desenhar outra, ou usar **Novo retângulo** para desenhar em qualquer ponto da página, incluindo dentro da seleção atual.
+- As coordenadas em percentagem são atualizadas durante o movimento. O retângulo fica limitado à página e os lados não podem atravessar o lado oposto.
+- Com o retângulo focado, as setas movem-no; com uma pega focada, as setas ajustam esse lado. O passo é 0,1 ponto percentual, ou 1 com Shift.
+- Esc cancela o gesto e repõe as coordenadas anteriores. Rato, caneta e toque usam os mesmos gestos.
+
 ## Branqueamento direto
 
 O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma o retângulo da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com PNG sem perdas. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.

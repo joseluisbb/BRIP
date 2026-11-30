@@ -4,6 +4,7 @@ import { parseRectangle, type Rectangle } from './geometry';
 import { originalResolution, describeResolution, type OriginalResolution } from './resolution';
 import { inventory, type Choice } from './inventory';
 import { editPdf, Cancelled, type PageView } from './pdf-engine';
+import { drawRectangle, moveRectangle, resizeRectangle, type Edge } from './rectangle-interaction';
 
 declare const BRIP_WORKER: string;
 declare const BRIP_DEMO: string;
@@ -38,6 +39,7 @@ const next = el<HTMLButtonElement>('next');
 const result = el<HTMLAnchorElement>('result');
 const progress = el<HTMLProgressElement>('progress');
 const cancel = el<HTMLButtonElement>('cancel');
+const newRectangle = el<HTMLButtonElement>('new-rectangle');
 let pdf: pdfjs.PDFDocumentProxy | null = null;
 let currentPage = 1;
 let name = 'documento';
@@ -50,6 +52,9 @@ let previewId = 0;
 let resolutions = new Map<number, Promise<OriginalResolution>>();
 let originalBytes: Uint8Array | null = null;
 let choices: Choice[] = [];
+type Interaction = { pointer: number; mode: 'draw' | 'move' | Edge; start: [number, number]; original: Rectangle | null; previous: string; moved: boolean; clientStart: [number, number] };
+let interaction: Interaction | null = null;
+let drawMode = false;
 function showChoices(items:Choice[]) {
   const container=el('choices');container.replaceChildren();
   for(const group of [...new Set(items.map(item=>item.group))]){
@@ -88,13 +93,15 @@ function clearOutput() {
 function updateButtons() {
   let valid = true;
   try { parseRectangle(coords.value); } catch { valid = false; }
-  generate.disabled = !pdf || busy || rendering || !valid;
-  prev.disabled = !pdf || busy || rendering || currentPage <= 1;
-  next.disabled = !pdf || busy || rendering || currentPage >= pdf.numPages;
-  fileInput.disabled = busy;
-  el<HTMLButtonElement>('demo').disabled = busy;
-  el<HTMLFieldSetElement>('settings').disabled = busy;
+  generate.disabled = !pdf || busy || rendering || !!interaction || !valid;
+  prev.disabled = !pdf || busy || rendering || !!interaction || currentPage <= 1;
+  next.disabled = !pdf || busy || rendering || !!interaction || currentPage >= pdf.numPages;
+  newRectangle.disabled = !pdf || busy || rendering || !!interaction;
+  fileInput.disabled = busy || !!interaction;
+  el<HTMLButtonElement>('demo').disabled = busy || !!interaction;
+  el<HTMLFieldSetElement>('settings').disabled = busy || !!interaction;
   el<HTMLFieldSetElement>('preserve').disabled = busy;
+  selection.setAttribute('aria-disabled', String(busy || rendering));
 }
 function updateSelection() {
   try {
@@ -105,6 +112,7 @@ function updateSelection() {
     selection.style.top = `${rect[1]}%`;
     selection.style.width = `${rect[2] - rect[0]}%`;
     selection.style.height = `${rect[3] - rect[1]}%`;
+    selection.setAttribute('aria-label', `Retângulo selecionado: ${rect.join(', ')} por cento. Usa as setas para mover.`);
     selection.hidden = !mask.checked;
   } catch (error) {
     el('validation').textContent = (error as Error).message;
@@ -149,6 +157,7 @@ async function showPage() {
 async function openFile(file?: File) {
   if (!file || busy) return;
   const token = ++loadId;
+  setDrawMode(false);
   ++previewId;
   clearOutput();
   const previous = pdf;
@@ -201,35 +210,95 @@ document.querySelectorAll<HTMLButtonElement>('[data-rect]').forEach(button => bu
 }));
 prev.addEventListener('click', () => { --currentPage; void showPage(); });
 next.addEventListener('click', () => { ++currentPage; void showPage(); });
-let dragStart: [number, number] | null = null;
-let previousCoords = '';
 function position(event: PointerEvent): [number, number] {
   const box = sheet.getBoundingClientRect();
-  return [Math.max(0, Math.min(100, (event.clientX - box.left) / box.width * 100)), Math.max(0, Math.min(100, (event.clientY - box.top) / box.height * 100))];
+  return [(event.clientX - box.left) / box.width * 100, (event.clientY - box.top) / box.height * 100];
 }
-sheet.addEventListener('pointerdown', event => {
-  if (busy || rendering || event.button !== 0) return;
-  previousCoords = coords.value;
-  dragStart = position(event);
-  sheet.setPointerCapture(event.pointerId);
-  clearOutput();
-});
-sheet.addEventListener('pointermove', event => {
-  if (!dragStart) return;
-  const point = position(event);
-  const rect = [Math.min(dragStart[0], point[0]), Math.min(dragStart[1], point[1]), Math.max(dragStart[0], point[0]), Math.max(dragStart[1], point[1])];
-  coords.value = rect.map(value => Number(value.toFixed(2))).join(',');
+function setDrawMode(enabled: boolean) {
+  drawMode = enabled;
+  sheet.dataset.drawMode = String(enabled);
+  newRectangle.setAttribute('aria-pressed', String(enabled));
+  newRectangle.textContent = enabled ? 'Cancelar desenho' : 'Novo retângulo';
+  el('rectangle-help').textContent = enabled
+    ? 'Arrasta em qualquer ponto da página para desenhar um novo retângulo. Esc cancela.'
+    : 'Arrasta o interior para mover ou qualquer lado para esticar ou encolher. Fora do retângulo podes desenhar outro. Setas: ajuste fino; Shift: passo maior; Esc: cancelar.';
+}
+function writeRectangle(rect: Rectangle) {
+  const value = rect.map(v => Number(v.toFixed(2))).join(',');
+  if (value !== coords.value) { coords.value = value; clearOutput(); }
   mask.checked = true;
   updateSelection();
-});
-function finishDrag() {
-  if (!dragStart) return;
-  dragStart = null;
-  try { parseRectangle(coords.value); } catch { coords.value = previousCoords; }
-  updateSelection();
 }
-sheet.addEventListener('pointerup', finishDrag);
-sheet.addEventListener('pointercancel', finishDrag);
+newRectangle.addEventListener('click', () => setDrawMode(!drawMode));
+function minimumSize(edge: Edge) {
+  const box = sheet.getBoundingClientRect();
+  return Math.max(0.1, 100 / (edge === 'left' || edge === 'right' ? box.width : box.height));
+}
+sheet.addEventListener('pointerdown', event => {
+  if (!pdf || busy || rendering || interaction || event.button !== 0 || !event.isPrimary) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const handle = target?.closest<HTMLElement>('[data-edge]');
+  let original: Rectangle | null = null;
+  try { original = parseRectangle(coords.value); } catch {}
+  const mode = !drawMode && original && !selection.hidden && target && selection.contains(target)
+    ? handle?.dataset.edge as Edge | undefined ?? 'move'
+    : 'draw';
+  interaction = { pointer: event.pointerId, mode, start: position(event), original, previous: coords.value, moved: false, clientStart: [event.clientX, event.clientY] };
+  event.preventDefault();
+  if (mode !== 'draw') (handle ?? selection).focus({preventScroll: true});
+  sheet.setPointerCapture(event.pointerId);
+  sheet.dataset.interaction = mode;
+  updateButtons();
+});
+sheet.addEventListener('pointermove', event => {
+  const drag = interaction;
+  if (!drag || drag.pointer !== event.pointerId) return;
+  event.preventDefault();
+  const end = position(event);
+  const dx = end[0] - drag.start[0], dy = end[1] - drag.start[1];
+  if (drag.mode === 'draw') {
+    if (!drag.moved && Math.hypot(event.clientX - drag.clientStart[0], event.clientY - drag.clientStart[1]) < 3) return;
+    const rect = drawRectangle(drag.start, end);
+    if (rect[2] - rect[0] < 0.1 || rect[3] - rect[1] < 0.1) return;
+    writeRectangle(rect);
+  } else if (drag.original) {
+    writeRectangle(drag.mode === 'move' ? moveRectangle(drag.original, dx, dy)
+      : resizeRectangle(drag.original, drag.mode, drag.mode === 'left' || drag.mode === 'right' ? dx : dy, minimumSize(drag.mode)));
+  }
+  drag.moved = true;
+});
+function finishDrag(cancelled = false) {
+  const drag = interaction;
+  if (!drag) return;
+  interaction = null;
+  delete sheet.dataset.interaction;
+  if (cancelled) { coords.value = drag.previous; clearOutput(); }
+  if (sheet.hasPointerCapture(drag.pointer)) sheet.releasePointerCapture(drag.pointer);
+  setDrawMode(false);
+  updateSelection();
+  if (!cancelled && drag.mode === 'draw' && drag.moved) selection.focus({preventScroll: true});
+}
+sheet.addEventListener('pointerup', event => { if (interaction?.pointer === event.pointerId) finishDrag(); });
+sheet.addEventListener('pointercancel', event => { if (interaction?.pointer === event.pointerId) finishDrag(true); });
+sheet.addEventListener('lostpointercapture', event => { if (interaction?.pointer === event.pointerId) finishDrag(true); });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || (!interaction && !drawMode)) return;
+  event.preventDefault(); finishDrag(true); setDrawMode(false);
+});
+selection.addEventListener('keydown', event => {
+  if (!pdf || busy || rendering || interaction || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key)) return;
+  let rect: Rectangle;
+  try { rect = parseRectangle(coords.value); } catch { return; }
+  const target = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-edge]') : null;
+  const edge = target?.dataset.edge as Edge | undefined;
+  const step = event.shiftKey ? 1 : 0.1;
+  const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+  const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+  if (edge && ((edge === 'left' || edge === 'right') ? !dx : !dy)) return;
+  event.preventDefault();
+  writeRectangle(edge ? resizeRectangle(rect, edge, edge === 'left' || edge === 'right' ? dx : dy, minimumSize(edge)) : moveRectangle(rect, dx, dy));
+});
+window.addEventListener('resize', () => { if (interaction) finishDrag(true); });
 cancel.addEventListener('click', () => { cancelled = true; cancel.disabled = true; status('A cancelar…'); });
 
 async function decodeImage(data:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number) {

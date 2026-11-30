@@ -1,3 +1,4 @@
+import { encodeBrowserJpeg } from './image-compression';
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import { parseRectangles, rectangleLines, writeRectangleLine, type Rectangle } from './geometry';
@@ -333,7 +334,7 @@ generate.addEventListener('click', async () => {
     // sequentially, then reopen the original before re-enabling preview or export.
     await source.destroy();pdf=null;
     const kept=new Set([...el('choices').querySelectorAll<HTMLInputElement>('input:checked')].map(input=>input.dataset.choice!));
-    const output=await editPdf(originalBytes,{kept,rectangles,views,decode:decodeImage,cancelled:()=>cancelled,progress:(page,total)=>{status(`A processar página ${page} de ${total}…`);progress.value=(page-1)/total*100;}});
+    const output=await editPdf(originalBytes,{kept,rectangles,views,decode:decodeImage,encodeJpeg:encodeBrowserJpeg,cancelled:()=>cancelled,progress:(page,total)=>{status(`A processar página ${page} de ${total}…`);progress.value=(page-1)/total*100;}});
     const bytes = output.bytes;
     if (cancelled) { status('Operação cancelada.'); return; }
     outputUrl = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }));

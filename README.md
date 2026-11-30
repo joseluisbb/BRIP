@@ -38,11 +38,11 @@ Todos os retângulos proporcionais são aplicados a todas as páginas. A referê
 
 ## Branqueamento direto
 
-O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma todos os retângulos da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com PNG sem perdas. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.
+O BRIP localiza imagens XObject nos fluxos das páginas e formulários gráficos, transforma todos os retângulos da página para as coordenadas de cada imagem e substitui os píxeis abrangidos por branco opaco. Incorpora a imagem alterada com compressão adaptada ao conteúdo, mantendo a resolução original. As ocorrências reutilizadas são tratadas separadamente, incluindo em páginas rodadas.
 
 Não se sobrepõe um retângulo removível à imagem. O PDF é reescrito por completo, sem atualização incremental. Os objetos sem referências são eliminados, incluindo imagens substituídas que já não sejam usadas noutro local. Uma imagem usada por uma ocorrência não abrangida é mantida para essa ocorrência.
 
-As imagens **stencil (ImageMask)** também são suportadas, incluindo a interpretação invertida de bits. Os bits abrangidos são definitivamente apagados da máscara; uma imagem adicional fornece apenas os píxeis brancos opacos nessa área. Fora da área, a máscara mantém a cor, o padrão e a transparência herdados do documento. Mesmo retirando a imagem branca, os bits apagados não podem ser recuperados da máscara alterada. Mantêm-se sempre as dimensões em píxeis e a resolução das máscaras também é identificada.
+As imagens **stencil (ImageMask)** também são suportadas, incluindo a interpretação invertida de bits. Os bits abrangidos são definitivamente apagados da máscara; uma segunda máscara de 1 bit, pintada a branco opaco, fornece apenas a área branca. Fora da área, a máscara mantém a cor, o padrão e a transparência herdados do documento. Mesmo retirando a máscara branca, os bits apagados não podem ser recuperados da máscara alterada. Mantêm-se sempre as dimensões em píxeis e a resolução das máscaras também é identificada.
 
 As páginas não são rasterizadas por inteiro. As caixas de página, rotação, texto, vetores e outros objetos conservados mantêm-se. Nas imagens alteradas, a compressão, o espaço de cor e a profundidade de cor podem mudar na descodificação e reencodificação; não se promete identidade binária.
 
@@ -68,6 +68,15 @@ Há botões **Selecionar todos** e **Desmarcar todos**. Elementos fora das categ
 O utilizador pode conservar os campos assinados, as aparências, os dados criptográficos e os campos vazios. Uma assinatura não é eliminada apenas por ficar inválida. A alteração do conteúdo e a reescrita impedem a assinatura anterior de validar o novo PDF; os dados conservados servem para referência histórica. O BRIP não assina novamente nem simula uma assinatura válida.
 
 O exemplo inclui uma assinatura **fictícia**, sem certificado válido, para demonstrar esta opção. Conservar separadamente o original para validar a assinatura original.
+
+## Compressão e tamanho do resultado
+
+- Imagens opacas estritamente a preto e branco são guardadas com **1 bit por píxel**, comprimido sem perdas. Não se aplica limiar nem se eliminam tons intermédios.
+- Imagens opacas em tons de cinzento usam **8 bits por píxel**, sem canais de cor redundantes. As restantes imagens usam cor ou transparência sem perdas.
+- Imagens originalmente JPEG podem voltar a JPEG com qualidade alta (92% no codificador do navegador), quando isso produz menos bytes que a alternativa sem perdas. Isto pode introduzir pequenas diferenças fora das áreas brancas. Imagens que não eram JPEG não passam a compressão com perdas.
+- Os píxeis selecionados são apagados antes da compressão JPEG. Uma máscara compacta adicional garante branco exato na área, evitando artefactos JPEG nos limites; não contém a imagem original.
+- As máscaras stencil e as máscaras brancas usam 1 bit por píxel. A estrutura interna do PDF também é comprimida.
+- Mantêm-se as dimensões das imagens e das páginas. A compressão original CCITT/JBIG2 não é reproduzida: imagens desses tipos passam a compressão Flate sem perdas de 1 bit, pelo que o resultado ainda pode ser maior. Não há garantia de um ficheiro menor em todos os documentos.
 
 ## Resolução e limitações
 

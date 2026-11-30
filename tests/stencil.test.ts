@@ -63,7 +63,7 @@ for(const scenario of [
   const parsed=await PDFDocument.load(out.bytes,{updateMetadata:false});
   assert.equal(parsed.getTitle(),'Stencil archive');assert.equal(parsed.context.lookup(f.mask),undefined,'a máscara original não é retida');
   const sig=fields(parsed).find(field=>field.type==='/Sig')!;assert.ok(sig);assert.deepEqual([...(dict(parsed,sig.node.get(key('V')))!.lookup(key('Contents')) as PDFHexString).asBytes()],[0xAB,0xCD]);
-  const masks=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('ImageMask')))==='true') as PDFRawStream[];
+  const masks=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('ImageMask')))==='true'&&o.dict.get(key('Decode'))?.toString()==='[ 0 1 ]') as PDFRawStream[];
   assert.equal(masks.length,2);const stride=Math.ceil(f.width/8);
   for(const mask of masks){assert.equal(mask.dict.lookup(key('Width'))!.toString(),String(f.width));assert.equal(mask.dict.lookup(key('Height'))!.toString(),String(f.height));}
   const first=decodePDFRawStream(masks[0]).decode();for(let y=0;y<Math.ceil(f.height/2);y++)for(let x=0;x<Math.ceil(f.width/2);x++)assert.ok(first[y*stride+(x>>3)]&(128>>(x&7)),'píxeis originais eliminados mesmo sem a imagem branca');
@@ -91,7 +91,7 @@ test('stencil aceita vários retângulos, elimina todos os bits abrangidos e con
   }
   const parsed=await PDFDocument.load(out.bytes,{updateMetadata:false});
   assert.equal(parsed.context.lookup(f.mask),undefined);
-  const masks=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('ImageMask')))==='true') as PDFRawStream[];
+  const masks=reachable(parsed).objects.filter(o=>o instanceof PDFRawStream&&valueText(o.dict.get(key('ImageMask')))==='true'&&o.dict.get(key('Decode'))?.toString()==='[ 0 1 ]') as PDFRawStream[];
   const bits=decodePDFRawStream(masks[0]).decode(),stride=Math.ceil(f.width/8);
   for(const [l,t,r,b] of rectangles)for(let y=Math.ceil(f.height*t/100);y<Math.floor(f.height*b/100);y++)for(let x=Math.ceil(f.width*l/100);x<Math.floor(f.width*r/100);x++)assert.ok(bits[y*stride+(x>>3)]&(128>>(x&7)));
 });

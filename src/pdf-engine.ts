@@ -1,13 +1,12 @@
 import { PDFArray,PDFDict,PDFDocument,PDFName,PDFNumber,PDFObject,PDFObjectCopier,PDFRawStream,PDFStream,decodePDFRawStream } from 'pdf-lib';
-import UPNG from '@pdf-lib/upng';
-const pngCodec = (UPNG as typeof UPNG & {default?: typeof UPNG}).default ?? UPNG;
+import {embedCompactImage, type JpegEncoder} from './image-compression.ts';
 import { commands,serialize,binary,bytes,identity,multiply,inverse,point,type Matrix,type Command } from './content.ts';
 import { applyChoices,collectGarbage,dict,array,key,lookup,objectId,valueText,reachable } from './inventory.ts';
 import type { Rectangle } from './geometry.ts';
 
 export type PageView={width:number;height:number;transform:number[]};
 export type ImageDecoder=(pdf:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number)=>Promise<Uint8Array>;
-export type EditOptions={kept:Set<string>;rectangles:Rectangle[];views:PageView[];decode:ImageDecoder;progress?:(page:number,total:number)=>void;cancelled?:()=>boolean};
+export type EditOptions={kept:Set<string>;rectangles:Rectangle[];views:PageView[];decode:ImageDecoder;encodeJpeg?:JpegEncoder;progress?:(page:number,total:number)=>void;cancelled?:()=>boolean};
 export class Cancelled extends Error {}
 function decoded(stream:PDFObject|undefined){if(!(stream instanceof PDFRawStream))throw new Error('Fluxo de conteúdo PDF não suportado.');return binary(decodePDFRawStream(stream).decode());}
 function content(doc:PDFDocument,obj?:PDFObject):string {const resolved=lookup(doc,obj);if(!resolved)return '';if(resolved instanceof PDFArray)return resolved.asArray().map(ref=>content(doc,ref)).join('\n');return decoded(resolved);}
@@ -100,23 +99,38 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
         }
         const editedMask=context.flateStream(bits,{Type:'XObject',Subtype:'Image',Width:outputWidth,Height:outputHeight,ImageMask:true,BitsPerComponent:1,Decode:[0,1]});
         for(const k of ['OC','Metadata','Intent','Interpolate']){const v=source.dict.get(key(k));if(v)editedMask.dict.set(key(k),v);}
-        const whitePng=new Uint8Array(pngCodec.encode([white.buffer],outputWidth,outputHeight,0));
-        const whiteImage=await doc.embedPng(whitePng);await whiteImage.embed();
-        const oc=source.dict.get(key('OC'));if(oc)(lookup(doc,whiteImage.ref) as PDFStream).dict.set(key('OC'),oc);
+        // A 1-bit white paint mask replaces the old full-size RGBA image.
+        const coverage=new Uint8Array(stride*outputHeight);
+        for(let y=0;y<outputHeight;y++)for(let x=0;x<outputWidth;x++)if(white[(y*outputWidth+x)*4+3])coverage[y*stride+(x>>3)]|=128>>(x&7);
+        const whiteStream=context.flateStream(coverage,{Type:'XObject',Subtype:'Image',Width:outputWidth,Height:outputHeight,ImageMask:true,BitsPerComponent:1,Decode:[1,0]});
+        const oc=source.dict.get(key('OC'));if(oc)whiteStream.dict.set(key('OC'),oc);
+        const whiteRef=context.register(whiteStream);
         const maskName=xobjects.uniqueKey('BRIPStencil');xobjects.set(maskName,context.register(editedMask));used.add(maskName);
-        const whiteName=xobjects.uniqueKey('BRIPWhite');xobjects.set(whiteName,whiteImage.ref);used.add(whiteName);
+        const whiteName=xobjects.uniqueKey('BRIPWhite');xobjects.set(whiteName,whiteRef);used.add(whiteName);
         const states=dict(doc,local.get(key('ExtGState')))?.clone(context)??PDFDict.withContext(context);
         const stateName=states.uniqueKey('BRIPWhiteState');states.set(stateName,context.obj({Type:'ExtGState',ca:1,CA:1,BM:'Normal',SMask:'None',OP:false,op:false}));local.set(key('ExtGState'),states);
         // Keep the stencil in its original graphics context: nesting a pattern-
         // coloured mask in a new Form would change the pattern's base transform.
-        result.push({op:'Do',args:[maskName.toString()]},{op:'q',args:[]},{op:'gs',args:[stateName.toString()]},{op:'Do',args:[whiteName.toString()]},{op:'Q',args:[]});images++;changed++;continue;
+        result.push({op:'Do',args:[maskName.toString()]},{op:'q',args:[]},{op:'gs',args:[stateName.toString()]},{op:'rg',args:['1','1','1']},{op:'Do',args:[whiteName.toString()]},{op:'Q',args:[]});images++;changed++;continue;
       }
       for(const polygon of polygons)whitenPixels(rgba,outputWidth,outputHeight,polygon);
-      const png=new Uint8Array(pngCodec.encode([rgba.buffer.slice(rgba.byteOffset,rgba.byteOffset+rgba.byteLength) as ArrayBuffer],outputWidth,outputHeight,0));
-      const image=await doc.embedPng(png);await image.embed();
+      const wasJpeg=source.dict.get(key('Filter'))?.toString().includes('/DCTDecode')??false;
+      const image=await embedCompactImage(doc,rgba,outputWidth,outputHeight,wasJpeg,options.encodeJpeg);
       const replacement=lookup(doc,image.ref) as PDFStream;
       for(const k of ['OC','Metadata','Intent','Interpolate']){const v=source.dict.get(key(k));if(v)replacement.dict.set(key(k),v);}
-      const newName=xobjects.uniqueKey('BRIPImage');xobjects.set(newName,image.ref);used.add(newName);result.push({op:'Do',args:[newName.toString()]});images++;changed++;
+      const newName=xobjects.uniqueKey('BRIPImage');xobjects.set(newName,image.ref);used.add(newName);result.push({op:'Do',args:[newName.toString()]});
+      if(image.jpeg){
+        const white=new Uint8Array(rgba.length);for(const polygon of polygons)whitenPixels(white,outputWidth,outputHeight,polygon);
+        const stride=Math.ceil(outputWidth/8),coverage=new Uint8Array(stride*outputHeight);
+        for(let y=0;y<outputHeight;y++)for(let x=0;x<outputWidth;x++)if(white[(y*outputWidth+x)*4+3])coverage[y*stride+(x>>3)]|=128>>(x&7);
+        const cover=context.flateStream(coverage,{Type:'XObject',Subtype:'Image',Width:outputWidth,Height:outputHeight,ImageMask:true,BitsPerComponent:1,Decode:[1,0]});
+        const oc=source.dict.get(key('OC'));if(oc)cover.dict.set(key('OC'),oc);
+        const coverName=xobjects.uniqueKey('BRIPWhite');xobjects.set(coverName,context.register(cover));used.add(coverName);
+        const states=dict(doc,local.get(key('ExtGState')))?.clone(context)??PDFDict.withContext(context);
+        const stateName=states.uniqueKey('BRIPWhiteState');states.set(stateName,context.obj({Type:'ExtGState',ca:1,CA:1,BM:'Normal',SMask:'None',OP:false,op:false}));local.set(key('ExtGState'),states);
+        result.push({op:'q',args:[]},{op:'gs',args:[stateName.toString()]},{op:'rg',args:['1','1','1']},{op:'Do',args:[coverName.toString()]},{op:'Q',args:[]});
+      }
+      images++;changed++;
     }
     if(stack.length||layers.length)throw new Error('Estado gráfico ou camadas PDF incompletos.');
     for(const name of xobjects.keys())if(!used.has(name))xobjects.delete(name);
@@ -135,5 +149,5 @@ export async function editPdf(input:Uint8Array,options:EditOptions){
   for(const obj of reachable(doc).objects)if(obj instanceof PDFDict&&valueText(obj.get(key('Type')))==='/Pages')obj.delete(key('Resources'));
   if(oc){const seen=new Set<PDFObject>();function prune(obj:PDFObject):PDFObject|undefined{if(excluded(obj))return undefined;const resolved=lookup(doc,obj);if(!resolved||seen.has(resolved))return obj;seen.add(resolved);if(resolved instanceof PDFArray){const values=resolved.asArray().map(prune).filter((v):v is PDFObject=>!!v);return context.obj(values);}if(resolved instanceof PDFDict&&valueText(resolved.get(key('Type')))!=='/OCG')for(const [k,v]of resolved.entries()){const next=prune(v);if(next)resolved.set(k,next);else resolved.delete(k);}return obj;}prune(oc);if(!array(doc,oc.get(key('OCGs'))).length)doc.catalog.delete(key('OCProperties'));}
   await doc.flush();collectGarbage(doc);
-  return {bytes:await doc.save({useObjectStreams:false,updateFieldAppearances:false}),changed,skippedPages};
+  return {bytes:await doc.save({useObjectStreams:true,updateFieldAppearances:false}),changed,skippedPages};
 }

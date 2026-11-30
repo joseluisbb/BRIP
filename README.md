@@ -31,9 +31,9 @@ Todos os retângulos proporcionais são aplicados a todas as páginas. A referê
 ### Criar, mover e remover retângulos
 
 - A caixa de coordenadas aceita várias linhas, uma por retângulo. Linhas vazias são ignoradas; linhas inválidas são identificadas e impedem gerar o PDF até serem corrigidas.
-- Arrastar fora dos retângulos acrescenta um novo à lista. **Novo retângulo** permite desenhar também por cima de áreas existentes. Os atalhos de áreas predefinidas acrescentam sempre uma linha.
-- Arrastar um retângulo move-o, sem alterar o seu tamanho nem os restantes. Os movimentos ficam limitados à página. As setas também permitem movê-lo, com passo maior usando Shift.
-- O rato não redimensiona nem apaga retângulos. Para alterar o tamanho, editar as coordenadas na respetiva linha. Para remover um retângulo, apagar essa linha. Os números na pré-visualização correspondem aos números das linhas.
+- Arrastar fora dos retângulos acrescenta um novo à lista. **Novo retângulo** permite desenhar também por cima de áreas existentes.
+- Clicar num retângulo seleciona-o e mostra quatro pegas laterais. Arrastar o interior move-o, sem alterar o seu tamanho nem os restantes; arrastar qualquer lado permite redimensioná-lo. Os movimentos ficam limitados à página. As setas também permitem movê-lo, com passo maior usando Shift.
+- As coordenadas da respetiva linha acompanham o movimento e o redimensionamento. Também podem ser editadas diretamente. O rato não apaga retângulos. Para remover um retângulo, apagar essa linha. Os números na pré-visualização correspondem aos números das linhas.
 - Esc cancela apenas o gesto em curso, restaurando a lista anterior. Rato, caneta e toque usam os mesmos gestos.
 
 ## Branqueamento direto

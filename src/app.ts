@@ -4,7 +4,7 @@ import { parseRectangles, rectangleLines, writeRectangleLine, type Rectangle } f
 import { originalResolution, describeResolution, type OriginalResolution } from './resolution';
 import { inventory, type Choice } from './inventory';
 import { editPdf, Cancelled, type PageView } from './pdf-engine';
-import { drawRectangle, moveRectangle } from './rectangle-interaction';
+import { drawRectangle, moveRectangle, resizeRectangle, type Edge } from './rectangle-interaction';
 
 declare const BRIP_WORKER: string;
 declare const BRIP_DEMO: string;
@@ -52,9 +52,10 @@ let previewId = 0;
 let resolutions = new Map<number, Promise<OriginalResolution>>();
 let originalBytes: Uint8Array | null = null;
 let choices: Choice[] = [];
-type Interaction = { pointer: number; mode: 'draw' | 'move'; line: number | null; start: [number, number]; original: Rectangle | null; previous: string; moved: boolean; clientStart: [number, number] };
+type Interaction = { pointer: number; mode: 'draw' | 'move' | Edge; previousSelected: number | null; line: number | null; start: [number, number]; original: Rectangle | null; previous: string; moved: boolean; clientStart: [number, number] };
 let interaction: Interaction | null = null;
 let drawMode = false;
+let selectedLine: number | null = null;
 function showChoices(items:Choice[]) {
   const container=el('choices');container.replaceChildren();
   for(const group of [...new Set(items.map(item=>item.group))]){
@@ -102,6 +103,7 @@ function updateButtons() {
   el<HTMLFieldSetElement>('settings').disabled = busy || !!interaction;
   el<HTMLFieldSetElement>('preserve').disabled = busy;
   selections.setAttribute('aria-disabled', String(busy || rendering));
+  selections.querySelectorAll<HTMLButtonElement>('.resize-edge').forEach(handle => handle.disabled = busy || rendering);
 }
 function updateSelection() {
   const {rectangles, errors} = rectangleLines(coords.value);
@@ -112,12 +114,19 @@ function updateSelection() {
   selections.hidden = !mask.checked;
   for (const {line, rectangle: rect} of rectangles) {
     const box = document.createElement('div');
-    box.className = 'selection'; box.dataset.line = String(line); box.tabIndex = 0;
+    box.className = 'selection' + (line === selectedLine ? ' selected' : ''); box.dataset.line = String(line); box.tabIndex = 0;
     box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Retângulo da linha '+(line+1)+': '+rect.join(', ')+'. Usa as setas para mover.');
     box.setAttribute('aria-describedby', 'rectangle-help');
     box.style.left = rect[0]+'%'; box.style.top = rect[1]+'%';
     box.style.width = (rect[2]-rect[0])+'%'; box.style.height = (rect[3]-rect[1])+'%';
     const label = document.createElement('span'); label.className = 'rectangle-number'; label.textContent = String(line+1); box.append(label);
+    if (line === selectedLine) {
+      for (const [edge, label] of [['left','esquerdo'],['right','direito'],['top','superior'],['bottom','inferior']] as const) {
+        const handle = document.createElement('button'); handle.type = 'button'; handle.className = 'resize-edge'; handle.dataset.edge = edge;
+        handle.setAttribute('aria-label', 'Ajustar lado '+label+' do retângulo da linha '+(line+1));
+        handle.title = 'Arrasta para alterar o tamanho'; handle.disabled = busy || rendering; box.append(handle);
+      }
+    }
     selections.append(box);
   }
   updateButtons();
@@ -205,10 +214,6 @@ drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
 drop.addEventListener('drop', event => { event.preventDefault(); drop.classList.remove('dragover'); void openFile(event.dataTransfer?.files[0]); });
 coords.addEventListener('input', () => { clearOutput(); updateSelection(); });
 mask.addEventListener('change', updateSelection);
-document.querySelectorAll<HTMLButtonElement>('[data-rect]').forEach(button => button.addEventListener('click', () => {
-  coords.value += (coords.value && !coords.value.endsWith('\n') ? '\n' : '') + button.dataset.rect!;
-  clearOutput(); updateSelection();
-}));
 prev.addEventListener('click', () => { --currentPage; void showPage(); });
 next.addEventListener('click', () => { ++currentPage; void showPage(); });
 function position(event: PointerEvent): [number, number] {
@@ -222,19 +227,26 @@ function setDrawMode(enabled: boolean) {
   newRectangle.textContent = enabled ? 'Cancelar desenho' : 'Novo retângulo';
   el('rectangle-help').textContent = enabled
     ? 'Arrasta em qualquer ponto para acrescentar um retângulo, mesmo sobre outro. Esc cancela o desenho.'
-    : 'Arrasta fora dos retângulos para criar um novo. Arrasta um retângulo para o mover. Para remover, apaga a linha na caixa de coordenadas. Para alterar o tamanho, edita os valores nessa linha.';
+    : 'Clica num retângulo para o selecionar. Arrasta o interior para mover ou qualquer lado para alterar o tamanho. Arrasta fora para criar outro. Para remover, apaga a respetiva linha.';
 }
 newRectangle.addEventListener('click', () => setDrawMode(!drawMode));
+function minimumSize(edge: Edge) {
+  const box = sheet.getBoundingClientRect();
+  return Math.max(0.1,100/(edge==='left'||edge==='right'?box.width:box.height));
+}
 sheet.addEventListener('pointerdown', event => {
   if (!pdf || busy || rendering || interaction || event.button !== 0 || !event.isPrimary) return;
   const target = event.target instanceof Element ? event.target.closest<HTMLElement>('.selection') : null;
   const line = !drawMode && mask.checked && target ? Number(target.dataset.line) : null;
   const original = rectangleLines(coords.value).rectangles.find(item => item.line === line)?.rectangle ?? null;
-  interaction = {pointer:event.pointerId, mode:original?'move':'draw', line, start:position(event), original, previous:coords.value, moved:false, clientStart:[event.clientX,event.clientY]};
+  const handle = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-edge]') : null;
+  const previousSelected = selectedLine;
+  selectedLine = original ? line : null;
+  interaction = {pointer:event.pointerId, mode:original?(handle?.dataset.edge as Edge | undefined ?? 'move'):'draw', previousSelected, line, start:position(event), original, previous:coords.value, moved:false, clientStart:[event.clientX,event.clientY]};
   event.preventDefault();
   sheet.setPointerCapture(event.pointerId);
   sheet.dataset.interaction = interaction.mode;
-  updateButtons();
+  updateSelection();
 });
 sheet.addEventListener('pointermove', event => {
   const drag = interaction;
@@ -246,8 +258,10 @@ sheet.addEventListener('pointermove', event => {
     if (!drag.moved && Math.hypot(event.clientX-drag.clientStart[0],event.clientY-drag.clientStart[1]) < 3) return;
     rect = drawRectangle(drag.start,end);
     if (rect[2]-rect[0]<0.1 || rect[3]-rect[1]<0.1) return;
-  } else {
+  } else if (drag.mode === 'move') {
     rect = moveRectangle(drag.original!,end[0]-drag.start[0],end[1]-drag.start[1]);
+  } else {
+    rect = resizeRectangle(drag.original!,drag.mode,(drag.mode === 'left'||drag.mode === 'right')?end[0]-drag.start[0]:end[1]-drag.start[1],minimumSize(drag.mode));
   }
   coords.value = writeRectangleLine(drag.previous,rect,drag.mode === 'draw' ? null : drag.line);
   drag.moved = true; mask.checked = true; clearOutput(); updateSelection();
@@ -257,9 +271,11 @@ function finishDrag(cancelled = false) {
   if (!drag) return;
   interaction = null;
   delete sheet.dataset.interaction;
-  if (cancelled) {coords.value = drag.previous; clearOutput();}
+  if (cancelled) {coords.value = drag.previous; selectedLine = drag.previousSelected; clearOutput();}
+  else if (drag.mode === 'draw' && drag.moved) selectedLine = rectangleLines(coords.value).rectangles.at(-1)?.line ?? null;
   if (sheet.hasPointerCapture(drag.pointer)) sheet.releasePointerCapture(drag.pointer);
   setDrawMode(false); updateSelection();
+  if (selectedLine !== null) selections.querySelector<HTMLElement>('[data-line="'+selectedLine+'"]')?.focus({preventScroll:true});
 }
 sheet.addEventListener('pointerup', event => {if (interaction?.pointer === event.pointerId) finishDrag();});
 sheet.addEventListener('pointercancel', event => {if (interaction?.pointer === event.pointerId) finishDrag(true);});
@@ -275,13 +291,16 @@ selections.addEventListener('keydown', event => {
   const line = Number(target.dataset.line);
   const rect = rectangleLines(coords.value).rectangles.find(item => item.line === line)?.rectangle;
   if (!rect) return;
+  const edge = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-edge]')?.dataset.edge as Edge | undefined : undefined;
   const step = event.shiftKey ? 1 : 0.1;
   const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
   const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
-  event.preventDefault();
-  coords.value = writeRectangleLine(coords.value, moveRectangle(rect,dx,dy), line);
+  if (edge && ((edge==='left'||edge==='right') ? !dx : !dy)) return;
+  event.preventDefault(); selectedLine = line;
+  coords.value = writeRectangleLine(coords.value, edge ? resizeRectangle(rect,edge,edge==='left'||edge==='right'?dx:dy,minimumSize(edge)) : moveRectangle(rect,dx,dy), line);
   clearOutput(); updateSelection();
-  selections.querySelector<HTMLElement>('[data-line="'+line+'"]')?.focus({preventScroll:true});
+  const box = selections.querySelector<HTMLElement>('[data-line="'+line+'"]');
+  (edge ? box?.querySelector<HTMLElement>('[data-edge="'+edge+'"]') : box)?.focus({preventScroll:true});
 });
 window.addEventListener('resize', () => {if (interaction) finishDrag(true);});
 cancel.addEventListener('click', () => {cancelled = true; cancel.disabled = true; status('A cancelar…');});

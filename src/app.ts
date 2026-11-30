@@ -1,4 +1,5 @@
 import { encodeBrowserJpeg } from './image-compression';
+import { readImagePixels } from './browser-image-decoder';
 import * as pdfjs from 'pdfjs-dist';
 import { PDFDocument } from 'pdf-lib';
 import { parseRectangles, rectangleLines, writeRectangleLine, type Rectangle } from './geometry';
@@ -308,12 +309,10 @@ cancel.addEventListener('click', () => {cancelled = true; cancel.disabled = true
 
 async function decodeImage(data:Uint8Array,width:number,height:number,outputWidth:number,outputHeight:number) {
   const imageDoc=await pdfjs.getDocument({data,...readerOptions}).promise;
-  const canvas=document.createElement('canvas');canvas.width=outputWidth;canvas.height=outputHeight;
   try {
     const page=await imageDoc.getPage(1);
-    await page.render({canvas,viewport:page.getViewport({scale:1}),transform:[outputWidth/width,0,0,outputHeight/height,0,0],background:'rgba(0,0,0,0)'}).promise;
-    return new Uint8Array(canvas.getContext('2d')!.getImageData(0,0,outputWidth,outputHeight).data);
-  }finally{canvas.width=canvas.height=1;await imageDoc.destroy();}
+    return await readImagePixels(page,width,height,outputWidth,outputHeight);
+  }finally{await imageDoc.destroy();}
 }
 generate.addEventListener('click', async () => {
   if (!pdf || !originalBytes || busy) return;

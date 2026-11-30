@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Apaga uma área retangular de todas as páginas de um PDF. No teu computador, sem enviar ficheiros e sem instalação.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>BRIP · Um retângulo. Um PDF limpo.</title>
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <header><a class="brand" href="#">BRIP<span class="brand-mark" aria-hidden="true"></span></a><span class="privacy">Local. Privado. Sem instalação.</span></header>
+  <main>
+    <section class="intro"><p class="eyebrow">BRANQUEAMENTO RETANGULAR DE IMAGENS EM PDF</p><h1>Um retângulo.<br>Um PDF limpo.</h1><p>Substitui uma área por branco em todas as páginas.<br>Os teus documentos ficam sempre no teu computador.</p></section>
+    <div class="workspace">
+      <section class="panel controls" aria-label="Configuração">
+        <h2>O teu documento</h2>
+        <label id="drop" class="drop" for="file"><span class="file-icon" aria-hidden="true">▤</span><strong>Selecionar PDF</strong><span>ou arrasta o ficheiro para aqui</span><input id="file" type="file" accept="application/pdf,.pdf"></label>
+        <p id="file-info" class="muted">Nenhum documento selecionado.</p><button id="demo" class="demo" type="button">Experimentar com um exemplo</button>
+        <fieldset id="settings"><legend>Área a branquear</legend><label for="coords">Esquerda, topo, direita, fundo (%)</label><input id="coords" type="text" value="45,45,55,55" spellcheck="false" aria-describedby="coords-help validation"><p id="coords-help" class="muted">Origem no canto superior esquerdo. Usa ponto nas casas decimais ou desenha na pré-visualização.</p><p id="validation" role="status"></p>
+          <div class="presets"><button type="button" data-rect="0,0,100,25">Faixa superior</button><button type="button" data-rect="45,45,55,55">Centro</button><button type="button" data-rect="0,0,100,100">Página inteira</button></div>
+          <label for="dpi">Resolução do novo PDF</label><select id="dpi"><option value="150">150 ppp · ficheiro menor</option><option value="200" selected>200 ppp · equilibrado</option><option value="300">300 ppp · mais detalhe</option></select>
+        </fieldset>
+        <p class="note">A área é apagada da imagem final. O novo PDF contém apenas imagens: texto pesquisável, links, assinaturas e metadados do original não são copiados.</p>
+        <button id="generate" class="primary" disabled>Gerar PDF</button><button id="cancel" hidden>Cancelar</button><progress id="progress" value="0" max="100" hidden aria-label="Progresso"></progress><p id="status" role="status" aria-live="polite">Seleciona um PDF para começar.</p><a id="result" class="result" hidden>Guardar PDF</a>
+      </section>
+      <section class="panel preview-panel" aria-label="Pré-visualização">
+        <div class="preview-toolbar"><h2>Pré-visualização</h2><div class="navigation"><button id="prev" aria-label="Página anterior" disabled>Anterior</button><span id="page-label">Sem página</span><button id="next" aria-label="Página seguinte" disabled>Seguinte</button></div></div>
+        <div class="preview-area"><div id="empty"><span class="empty-page" aria-hidden="true"><i></i><i></i><i></i><b></b><i></i></span><p>O teu PDF aparece aqui.</p><small>O mesmo retângulo será aplicado a todas as páginas.</small></div><div id="sheet" hidden><canvas id="preview" aria-label="Imagem da página atual"></canvas><div id="selection" aria-hidden="true"></div></div></div>
+        <div class="preview-footer"><label><input id="show-mask" type="checkbox" checked> Mostrar área branca</label><span>Arrasta na página para definir a área</span></div>
+      </section>
+    </div>
+    <section class="how"><h2>Simples, do princípio ao fim.</h2><div><p><strong>Escolhe o PDF</strong><span>Digitalizações ou páginas com texto. Nenhum envio para servidores.</span></p><p><strong>Define o retângulo</strong><span>Coordenadas em percentagem, iguais em todas as páginas.</span></p><p><strong>Guarda uma cópia</strong><span>As áreas são substituídas por branco. O original fica contigo.</span></p></div></section>
+  </main>
+  <footer><span>BRIP · Código aberto · MIT</span><div><a href="BRIP.html" download="BRIP.html">Descarregar versão sem Internet</a><a href="https://github.com/joseluisbb/BRIP" target="_blank" rel="noopener">Código no GitHub</a></div></footer>
+  <script>/*APP*/</script>
+</body></html>
